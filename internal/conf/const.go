@@ -70,6 +70,10 @@ const (
 	SeedCASDirectAccess     = "seed_cas_direct_access"
 	SeedAutoGeneratePolicy  = "seed_auto_generate_policy"
 	SeedDefaultTrackers     = "seed_default_trackers"
+	// SeedMaxContentSize caps the content a seed source may stream when the
+	// target drive needs a partial read (e.g. a leading-block proof hash).
+	// Expressed in MiB. 0 keeps the built-in 1 GiB default.
+	SeedMaxContentSize = "seed_max_content_size"
 
 	// index
 	SearchIndex     = "search_index"
