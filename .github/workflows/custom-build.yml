@@ -1,10 +1,12 @@
 name: Custom Build (115 rapid upload)
 
-# Builds a linux-amd64 binary from the local fixes on top of upstream main:
+# Builds a runnable linux-amd64 binary from the local fixes on top of upstream main:
 #   - drivers/115_open/seed_rapid.go   (SeedRapidUploader for 115 Open)
 #   - seed_max_content_size setting    (lift the 1 GiB seed content cap)
 #
-# Manual dispatch only; never runs on push so the fork stays quiet.
+# Uses the project's own build.sh so the frontend dist is fetched and embedded;
+# a bare `go build` produces a binary with no public/dist and dies on startup
+# with "index.html not exist".
 
 on:
   workflow_dispatch:
@@ -28,23 +30,38 @@ jobs:
           go-version: "1.27.4"
           cache: true
 
+      - name: Install jq
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq jq
+
       - name: Show what we are building
         run: |
           git log --oneline -5
           echo "--- 115_open ---"
           ls -la drivers/115_open/
+          echo "--- seed cap ---"
+          grep -n "seed_max_content_size\|SeedMaxContentSize" internal/conf/const.go server/handles/torrent.go
 
-      - name: Build
+      - name: Build with frontend dist
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CGO_ENABLED: "0"
         run: |
-          go build -trimpath -ldflags "-s -w -X 'github.com/OpenListTeam/OpenList/v4/internal/conf.BuiltAt=$(date -u +%Y-%m-%dT%H:%M:%SZ)'" \
-            -o openlist-custom-amd64 .
-          ls -lh openlist-custom-amd64
+          # release+docker => FetchWebRelease (embeds public/dist) + single static binary
+          bash build.sh release docker
+          ls -lh ./bin/openlist
 
       - name: Smoke test
         run: |
-          ./openlist-custom-amd64 version
+          ./bin/openlist version
+
+      - name: Prepare artifact
+        run: |
+          cp ./bin/openlist ./openlist-custom-amd64
+          chmod +x ./openlist-custom-amd64
+          ls -lh ./openlist-custom-amd64
+          echo "--- embedded frontend sanity ---"
+          tar -tf /dev/null 2>/dev/null || true
+          test -f public/dist/index.html && echo "public/dist/index.html present"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
