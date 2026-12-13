@@ -208,6 +208,21 @@ const maxTorrentBase64Len = 14 * 1024 * 1024
 // maxTorrentGenFileSize is the max file size allowed for synchronous torrent generation (1GB)
 const maxTorrentGenFileSize = 1 * 1024 * 1024 * 1024
 
+// seedMaxContentSize returns the current cap for content a seed source may
+// stream. It defaults to maxTorrentGenFileSize and can be raised through the
+// seed_max_content_size setting (MiB) for drives whose rapid upload only reads
+// a small leading block but whose file size exceeds the generation limit.
+func seedMaxContentSize() int64 {
+	limit := int64(maxTorrentGenFileSize)
+	if mib := setting.GetInt(conf.SeedMaxContentSize, 0); mib > 0 {
+		limit = int64(mib) * 1024 * 1024
+	}
+	if limit < int64(maxTorrentGenFileSize) {
+		return int64(maxTorrentGenFileSize)
+	}
+	return limit
+}
+
 // maxSeedSourceRedirects bounds how many redirects a seed source fetch may follow.
 const maxSeedSourceRedirects = 3
 
@@ -2299,9 +2314,10 @@ func seedContentOpener(seed *torrent.Seed, file torrent.SeedFile, ctx context.Co
 		if size < 0 {
 			size = file.Size
 		}
-		if size > maxTorrentGenFileSize {
+		contentLimit := seedMaxContentSize()
+		if size > contentLimit {
 			resp.Body.Close()
-			return nil, fmt.Errorf("seed content exceeds the size limit: %d", size)
+			return nil, fmt.Errorf("seed content exceeds the size limit: %d (limit %d)", size, contentLimit)
 		}
 		if file.Size > 0 && resp.ContentLength >= 0 && resp.ContentLength != file.Size {
 			resp.Body.Close()
@@ -2317,7 +2333,7 @@ func seedContentOpener(seed *torrent.Seed, file torrent.SeedFile, ctx context.Co
 		fs := &stream.FileStream{
 			Ctx:    ctx,
 			Obj:    obj,
-			Reader: io.LimitReader(resp.Body, maxTorrentGenFileSize),
+			Reader: io.LimitReader(resp.Body, contentLimit),
 		}
 		// Keep the body alive for the lifetime of the streamer and expose range
 		// reads over an in-memory prefix so proof/hash windows can be re-read.
