@@ -498,3 +498,4 @@ func (d *Open115) GetDetails(ctx context.Context) (*model.StorageDetails, error)
 //}
 
 var _ driver.Driver = (*Open115)(nil)
+var _ driver.SeedRapidUploader = (*Open115)(nil)
