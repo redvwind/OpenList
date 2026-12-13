@@ -2,6 +2,7 @@ package _115_open
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	sdk "github.com/OpenListTeam/115-sdk-go"
@@ -67,15 +68,52 @@ func (d *Open115) RapidUploadByHashes(ctx context.Context, dstDir model.Obj, req
 		return nil, err
 	}
 
-	resp, err := d.client.UploadInit(ctx, &sdk.UploadInitReq{
+	initReq := &sdk.UploadInitReq{
 		FileName: req.Name,
 		FileSize: req.Size,
 		Target:   dstDir.GetID(),
 		FileID:   fullHash,
 		PreID:    preHash,
-	})
+	}
+	resp, err := d.client.UploadInit(ctx, initReq)
 	if err != nil {
 		return nil, err
+	}
+	// Status 2 means the account already holds this exact content and the file
+	// was linked without transferring anything: done.
+	//
+	// Statuses 6/7/8 mean 115 recognised the hashes but wants proof that the
+	// caller really owns the bytes: it returns the byte range to hash and a
+	// SignKey, and a second UploadInit carrying SignKey+SignVal completes the
+	// rapid upload. Put() implements the same two-step handshake; skipping it
+	// makes every already-known file look like a failure.
+	if utils.SliceContains([]int{6, 7, 8}, resp.Status) {
+		signRange := strings.Split(resp.SignCheck, "-")
+		if len(signRange) != 2 {
+			return nil, errs.ErrRapidUploadFailed
+		}
+		start, parseErr := strconv.ParseInt(signRange[0], 10, 64)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		end, parseErr := strconv.ParseInt(signRange[1], 10, 64)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		signReader, readErr := src.RangeRead(http_range.Range{Start: start, Length: end - start + 1})
+		if readErr != nil {
+			return nil, readErr
+		}
+		signVal, hashErr := utils.HashReader(utils.SHA1, signReader)
+		if hashErr != nil {
+			return nil, hashErr
+		}
+		initReq.SignKey = resp.SignKey
+		initReq.SignVal = strings.ToUpper(signVal)
+		resp, err = d.client.UploadInit(ctx, initReq)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if resp.Status != 2 {
 		// The file is not present in the account, so no hash-only transfer is
