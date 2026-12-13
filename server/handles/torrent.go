@@ -213,12 +213,12 @@ const maxTorrentGenFileSize = 1 * 1024 * 1024 * 1024
 // seed_max_content_size setting (MiB) for drives whose rapid upload only reads
 // a small leading block but whose file size exceeds the generation limit.
 func seedMaxContentSize() int64 {
-	limit := maxTorrentGenFileSize
+	limit := int64(maxTorrentGenFileSize)
 	if mib := setting.GetInt(conf.SeedMaxContentSize, 0); mib > 0 {
 		limit = int64(mib) * 1024 * 1024
 	}
-	if limit < maxTorrentGenFileSize {
-		return maxTorrentGenFileSize
+	if limit < int64(maxTorrentGenFileSize) {
+		return int64(maxTorrentGenFileSize)
 	}
 	return limit
 }
