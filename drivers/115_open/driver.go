@@ -63,6 +63,10 @@ func cloneLink(link *model.Link) *model.Link {
 	if link.Header != nil {
 		cp.Header = link.Header.Clone()
 	}
+	if link.Expiration != nil {
+		ttl := *link.Expiration
+		cp.Expiration = &ttl
+	}
 	return cp
 }
 
@@ -77,7 +81,11 @@ func (d *Open115) getCachedLink(pc, ua string) (*model.Link, bool) {
 		d.linkCache.Delete(linkCacheKey(pc, ua))
 		return nil, false
 	}
-	return cloneLink(entry.link), true
+	cp := cloneLink(entry.link)
+	// Expiration 用剩余 TTL，避免上层缓存把直链续命到超过 115 链接有效期
+	remain := time.Until(entry.expiresAt)
+	cp.Expiration = &remain
+	return cp, true
 }
 
 func (d *Open115) setCachedLink(pc, ua string, link *model.Link) {
