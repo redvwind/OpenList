@@ -202,8 +202,11 @@ func appendExternalSubtitleStreams(source *embyMediaSource, subs []externalSubti
 		if token != "" {
 			q.Set("api_key", token)
 		}
-		deliveryURL := fmt.Sprintf("%s/@emby/Videos/%s/%s/Subtitles/%d/Stream.%s?%s",
-			api, id, id, idx, sub.Ext, q.Encode())
+		// DeliveryUrl 用相对路径（官方 Emby/Jellyfin 格式）：客户端会拼到服务器
+		// 基地址（.../@emby）后面；给绝对 URL 时 Moonfin 拼出双重地址导致取不到字幕。
+		_ = api
+		deliveryURL := fmt.Sprintf("/Videos/%s/%s/Subtitles/%d/Stream.%s?%s",
+			id, id, idx, sub.Ext, q.Encode())
 		source.MediaStreams = append(source.MediaStreams, embyMediaStream{
 			Type:                   "Subtitle",
 			Index:                  idx,
