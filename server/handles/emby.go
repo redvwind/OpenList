@@ -891,6 +891,10 @@ func EmbyAPI(c *gin.Context) {
 	case len(lower) >= 2 && lower[0] == "items":
 		embyItemsScoped(c, user, segs, lower, method)
 	// 播放流
+	case len(lower) >= 4 && (lower[0] == "videos" || lower[0] == "audio") &&
+		(lower[2] == "subtitles" || (len(lower) >= 5 && lower[3] == "subtitles")):
+		// 外挂字幕直链：/Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}
+		embySubtitleStream(c, user, segs[1])
 	case len(lower) >= 3 && (lower[0] == "videos" || lower[0] == "audio") &&
 		(lower[2] == "stream" || strings.HasPrefix(lower[2], "stream.") || lower[2] == "universal"):
 		embyStream(c, user, segs[1], lower[0] == "audio")
