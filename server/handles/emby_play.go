@@ -14,6 +14,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/media"
 	"github.com/OpenListTeam/OpenList/v4/internal/media/imgmime"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -159,7 +160,8 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	})
 }
 
-// embyStream 302 到签名直链
+// embyStream 直接 302 到网盘 CDN 直链，省一跳签名 /d/ 中转；
+// 解析失败时回落到签名直链。必须透传请求头：115 直链与 UA 绑定。
 func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	lib := loadEmbyLibrary(user)
 	target, ok := lib.playTarget(id)
@@ -167,8 +169,20 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		embyNotFound(c)
 		return
 	}
-	url := SignedStreamURL(c, target.RawPath)
-	c.Redirect(http.StatusFound, url)
+	if storage, err := fs.GetStorage(target.RawPath, &fs.GetStoragesArgs{}); err == nil && !common.ShouldProxy(storage, stdpath.Base(target.RawPath)) {
+		if link, _, err := fs.Link(c.Request.Context(), target.RawPath, model.LinkArgs{
+			IP:       c.ClientIP(),
+			Header:   c.Request.Header,
+			Redirect: true,
+		}); err == nil && link.URL != "" {
+			defer link.Close()
+			c.Header("Referrer-Policy", "no-referrer")
+			c.Header("Cache-Control", "max-age=0, no-cache, no-store, must-revalidate")
+			c.Redirect(http.StatusFound, link.URL)
+			return
+		}
+	}
+	c.Redirect(http.StatusFound, SignedStreamURL(c, target.RawPath))
 }
 
 // ==================== 图片 ====================
