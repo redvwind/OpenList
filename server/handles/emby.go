@@ -106,6 +106,8 @@ type embyMediaStream struct {
 	Channels               int    `json:",omitempty"`
 	SampleRate             int    `json:",omitempty"`
 	BitRate                int    `json:",omitempty"`
+	Width                  int    `json:",omitempty"`
+	Height                 int    `json:",omitempty"`
 	DisplayTitle           string `json:",omitempty"`
 	Language               string `json:",omitempty"`
 	DeliveryMethod         string `json:",omitempty"`

@@ -283,6 +283,7 @@ type UpdateMediaItemReq struct {
 	Description *string  `json:"description"`
 	Cover       *string  `json:"cover"`
 	Backdrop    *string  `json:"backdrop"`
+	MediaInfo   *string  `json:"media_info"` // 媒体技术信息 JSON（容器/大小/时长/码率/轨道）
 	ReleaseDate *string  `json:"release_date"`
 	Rating      *float32 `json:"rating"`
 	Genre       *string  `json:"genre"`
@@ -308,6 +309,9 @@ type UpdateMediaItemReq struct {
 // maxCoverFieldLen 封面字段上限：data URL 会把 base64 直接塞进数据库，
 // 不设上限时一个超大内嵌图就能把行撑到几十 MB。
 const maxCoverFieldLen = 12 << 20
+
+// maxMediaInfoLen media_info 字段上限，技术信息 JSON 正常只有几 KB。
+const maxMediaInfoLen = 64 << 10
 
 // validateJSONArray 校验字段是否为合法 JSON 数组（空串允许）
 func validateJSONArray(name, raw string) error {
@@ -374,6 +378,10 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 		common.ErrorStrResp(c, "背景图数据过大（上限 12MB）", 400)
 		return
 	}
+	if req.MediaInfo != nil && len(*req.MediaInfo) > maxMediaInfoLen {
+		common.ErrorStrResp(c, "媒体信息数据过大（上限 64KB）", 400)
+		return
+	}
 
 	item, err := db.GetMediaItemByID(req.ID)
 	if err != nil {
@@ -392,6 +400,7 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 	setStr(&item.Description, req.Description)
 	setStr(&item.Cover, req.Cover)
 	setStr(&item.Backdrop, req.Backdrop)
+	setStr(&item.MediaInfo, req.MediaInfo)
 	setStr(&item.ReleaseDate, req.ReleaseDate)
 	setStr(&item.Genre, req.Genre)
 	setStr(&item.Authors, req.Authors)

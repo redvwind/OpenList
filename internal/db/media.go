@@ -246,6 +246,10 @@ func CreateOrUpdateMediaItem(item *model.MediaItem) error {
 	}
 	// 扫描不覆盖用户手动隐藏的状态
 	item.Hidden = existing.Hidden
+	// 扫描不会产生 media_info，重新扫描时保留已保存的技术信息
+	if item.MediaInfo == "" {
+		item.MediaInfo = existing.MediaInfo
+	}
 	return db.Unscoped().Save(item).Error
 }
 
@@ -483,7 +487,7 @@ func listAccessibleAlbums(tx *gorm.DB, q MediaItemQuery) ([]AlbumInfo, int64, er
 
 func listAccessibleArtists(tx *gorm.DB, q MediaItemQuery) ([]ArtistInfo, int64, error) {
 	type artistAggregate struct {
-		info ArtistInfo
+		info   ArtistInfo
 		albums map[string]struct{}
 	}
 	groups := make(map[string]*artistAggregate)
