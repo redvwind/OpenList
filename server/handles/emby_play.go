@@ -149,6 +149,10 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		AddApiKeyToDirectStreamUrl: false,
 		DefaultSubtitleStreamIndex: subtitleIndex,
 	}
+	// 仅对电影条目应用持久化的 media_info：剧集目前还没有逐集技术信息。
+	if strings.HasPrefix(lib.origID(id), "mv-") {
+		applyEmbyMediaInfo(&source, target.Item.MediaInfo, target.Duration)
+	}
 	c.JSON(200, gin.H{
 		"MediaSources":  []embyMediaSource{source},
 		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),

@@ -594,6 +594,11 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 		ProviderIds:     map[string]string{},
 		LocationType:    "FileSystem",
 	}
+	if e.RunTimeTicks == 0 {
+		if info, ok := parseEmbyMediaInfo(it.MediaInfo); ok && info.Duration > 0 {
+			e.RunTimeTicks = embyDurationTicks(info.Duration)
+		}
+	}
 	setEmbyItemImageTags(e, it)
 	if it.ExternalID != "" {
 		e.ProviderIds["Tmdb"] = it.ExternalID
