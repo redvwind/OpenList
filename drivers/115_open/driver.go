@@ -245,11 +245,14 @@ func (d *Open115) Link(ctx context.Context, file model.Obj, args model.LinkArgs)
 	if !ok {
 		return nil, fmt.Errorf("can't get link")
 	}
+	ttl := linkCacheTTL
 	link := &model.Link{
 		URL: u.URL.URL,
 		Header: http.Header{
 			"User-Agent": []string{ua},
 		},
+		// 让上层 op.Link 缓存按 TTL 命中，避免每次都重新列目录取 obj
+		Expiration: &ttl,
 	}
 	d.setCachedLink(pc, ua, link)
 	return link, nil
