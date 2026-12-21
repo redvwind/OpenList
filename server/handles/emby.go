@@ -464,7 +464,7 @@ func embyAuth(c *gin.Context) (*model.User, bool) {
 			embyDatabaseBusy(c)
 			return nil, false
 		}
-		if err != nil || user.Disabled {
+		if err != nil || user.Disabled || embyAdminLoginDisabled(user) {
 			return nil, false
 		}
 		return user, true
@@ -477,10 +477,25 @@ func embyAuth(c *gin.Context) (*model.User, bool) {
 		embyDatabaseBusy(c)
 		return nil, false
 	}
-	if err != nil {
+	if err != nil || embyAdminLoginDisabled(user) {
 		return nil, false
 	}
 	return user, true
+}
+
+// embyHidePublicUsers 是否隐藏 /Users/Public 的用户列表
+func embyHidePublicUsers() bool {
+	return setting.GetBool(conf.MediaEmbyHidePublicUsers)
+}
+
+// embyDisableAdminLogin 是否禁止 admin 账号通过 Emby 认证
+func embyDisableAdminLogin() bool {
+	return setting.GetBool(conf.MediaEmbyDisableAdminLogin)
+}
+
+// embyAdminLoginDisabled 判断该用户是否因安全设置而不能通过 Emby 认证
+func embyAdminLoginDisabled(user *model.User) bool {
+	return user != nil && user.IsAdmin() && embyDisableAdminLogin()
 }
 
 func embyDatabaseBusy(c *gin.Context) {
@@ -1044,7 +1059,7 @@ func embyAuthenticateByName(c *gin.Context) {
 		embyRespondAuthLookupError(c, err, username)
 		return
 	}
-	if user.Disabled || user.IsGuest() {
+	if user.Disabled || user.IsGuest() || embyAdminLoginDisabled(user) {
 		mediaAuthFailedFor(c, username)
 		embyUnauthorized(c)
 		return
@@ -1068,7 +1083,7 @@ func embyAuthenticateByID(c *gin.Context, idStr string) {
 		embyRespondAuthLookupError(c, err, "")
 		return
 	}
-	if user.Disabled || user.IsGuest() {
+	if user.Disabled || user.IsGuest() || embyAdminLoginDisabled(user) {
 		mediaAuthFailed(c)
 		embyUnauthorized(c)
 		return
@@ -1146,6 +1161,10 @@ func embyCompleteAuth(c *gin.Context, user *model.User, pw string) {
 // 之前这里只给 5 个标量字段，而登录接口给的是完整结构，两边不一致。
 func embyPublicUsers(c *gin.Context) {
 	out := make([]*embyUserDto, 0)
+	if embyHidePublicUsers() {
+		c.JSON(200, out)
+		return
+	}
 	users, _, err := op.GetUsers(1, -1)
 	if err == nil {
 		for i := range users {
