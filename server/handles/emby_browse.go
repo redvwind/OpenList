@@ -1545,13 +1545,15 @@ func embyLatest(c *gin.Context, lib *embyLibrary) {
 }
 
 func embyResume(c *gin.Context, lib *embyLibrary) {
+	// Emby 官方 Resume 返回 QueryResult 对象，不是数组（Latest 才是数组）
+	empty := gin.H{"Items": []*embyItem{}, "TotalRecordCount": 0, "StartIndex": 0}
 	if lib.user == nil {
-		c.JSON(200, []*embyItem{})
+		c.JSON(200, empty)
 		return
 	}
 	rows, err := db.ListMediaResume(lib.user.ID, 100)
 	if err != nil {
-		c.JSON(200, []*embyItem{})
+		c.JSON(200, empty)
 		return
 	}
 	var items []*embyItem
@@ -1568,7 +1570,10 @@ func embyResume(c *gin.Context, lib *embyLibrary) {
 			items = append(items, it)
 		}
 	}
-	c.JSON(200, items)
+	if items == nil {
+		items = []*embyItem{}
+	}
+	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
 }
 
 func embyItemCounts(c *gin.Context, user *model.User) {
