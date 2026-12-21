@@ -213,3 +213,127 @@ func TestEmbyDisableAdminLogin(t *testing.T) {
 		t.Fatalf("admin login with setting off status = %d, want 200, body=%s", w.Code, w.Body.String())
 	}
 }
+
+// Emby 官方客户端的 Authorization scheme 是 `Emby`（Jellyfin 用 `MediaBrowser`），
+// 两者都必须能取到 Token，其它 scheme（如 Bearer）不能被误认。
+func TestEmbyAuthorizationSchemes(t *testing.T) {
+	_, user := setupEmbySecurityTest(t)
+
+	const token = "moonfin-device-token"
+	if err := db.CreateEmbyDevice(&model.EmbyDevice{
+		UserID:     user.ID,
+		DeviceID:   "moonfin-device",
+		TokenHash:  media.HashToken(token),
+		LastSeenAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{
+			name:   "emby scheme",
+			header: `Emby Client="Moonfin", Device="Android", DeviceId="moonfin-device", Version="3.1.1", Token="` + token + `"`,
+			want:   token,
+		},
+		{
+			name:   "mediabrowser scheme",
+			header: `MediaBrowser Client="Jellyfin", Device="Pixel", DeviceId="jf-device", Version="10.9.0", Token="` + token + `"`,
+			want:   token,
+		},
+		{
+			name:   "scheme is case insensitive",
+			header: `eMbY Token="` + token + `"`,
+			want:   token,
+		},
+		{
+			name:   "bearer is not accepted",
+			header: `Bearer ` + token,
+			want:   "",
+		},
+		{
+			name:   "unknown scheme is not accepted",
+			header: `X-Token Token="` + token + `"`,
+			want:   "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newEmbyTestContext(http.MethodGet, "/Users/Me", "", "192.0.2.40:1234")
+			c.Request.Header.Set("Authorization", tt.header)
+			if got := embyRequestToken(c); got != tt.want {
+				t.Fatalf("embyRequestToken = %q, want %q", got, tt.want)
+			}
+			got, ok := embyAuth(c)
+			if tt.want == "" {
+				if ok {
+					t.Fatalf("embyAuth accepted unsupported Authorization %q", tt.header)
+				}
+				return
+			}
+			if !ok || got.ID != user.ID {
+				t.Fatalf("embyAuth ok=%v, want user %d", ok, user.ID)
+			}
+		})
+	}
+}
+
+// 客户端把设备信息放在 Authorization: Emby ... 里时，
+// X-Emby-Authorization 缺失也要能记录到设备上。
+func TestEmbyCompleteAuthDeviceInfoFallback(t *testing.T) {
+	_, user := setupEmbySecurityTest(t)
+
+	c, w := newEmbyTestContext(http.MethodPost, "/Users/AuthenticateByName",
+		`{"Username":"alice","Pw":"userpass"}`, "192.0.2.50:1234")
+	c.Request.Header.Set("Authorization",
+		`Emby Client="Moonfin", Device="Android", DeviceId="moonfin-device", Version="3.1.1"`)
+	embyAuthenticateByName(c)
+	if w.Code != 200 {
+		t.Fatalf("AuthenticateByName status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		AccessToken string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.AccessToken == "" {
+		t.Fatal("missing AccessToken")
+	}
+	dev, err := db.GetEmbyDeviceByTokenHash(media.HashToken(resp.AccessToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.UserID != user.ID {
+		t.Fatalf("device UserID = %d, want %d", dev.UserID, user.ID)
+	}
+	if dev.DeviceID != "moonfin-device" || dev.DeviceName != "Android" ||
+		dev.Client != "Moonfin" || dev.Version != "3.1.1" {
+		t.Fatalf("device info not parsed from Authorization: %+v", dev)
+	}
+
+	// X-Emby-Authorization 存在时仍优先使用
+	c, w = newEmbyTestContext(http.MethodPost, "/Users/AuthenticateByName",
+		`{"Username":"alice","Pw":"userpass"}`, "192.0.2.51:1234")
+	c.Request.Header.Set("X-Emby-Authorization",
+		`MediaBrowser Client="Jellyfin", Device="Pixel", DeviceId="jf-device", Version="10.9.0"`)
+	c.Request.Header.Set("Authorization",
+		`Emby Client="Moonfin", Device="Android", DeviceId="moonfin-device", Version="3.1.1"`)
+	embyAuthenticateByName(c)
+	if w.Code != 200 {
+		t.Fatalf("AuthenticateByName status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	dev, err = db.GetEmbyDeviceByTokenHash(media.HashToken(resp.AccessToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.DeviceID != "jf-device" || dev.Client != "Jellyfin" {
+		t.Fatalf("X-Emby-Authorization should take priority: %+v", dev)
+	}
+}
