@@ -47,9 +47,16 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		for i := range l.videos {
 			if l.videos[i].ID == uint(n) {
 				it := &l.videos[i]
+				rawPath, name := MediaItemFilePath(it), it.FileName
+				// 文件夹型电影条目：FileName 是文件夹名，真正的视频文件在
+				// episodes[0]，直接拿文件夹路径去取直链会 500
+				if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
+					rawPath = MediaEpisodeFilePath(it, &eps[0])
+					name = eps[0].FileName
+				}
 				return &embyPlayTarget{
-					Item: it, RawPath: MediaItemFilePath(it), Container: embyExt(it.FileName),
-					Size: it.FileSize, Name: it.FileName, Duration: it.Duration, ItemID: it.ID,
+					Item: it, RawPath: rawPath, Container: embyExt(name),
+					Size: it.FileSize, Name: name, Duration: it.Duration, ItemID: it.ID,
 				}, true
 			}
 		}
