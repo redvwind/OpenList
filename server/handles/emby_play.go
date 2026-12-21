@@ -33,8 +33,20 @@ type embyPlayTarget struct {
 	Size      int64
 	Name      string
 	Duration  int
+	MediaInfo string // 持久化的技术信息 JSON（单集优先，无则回落到条目级）
 	ItemID    uint
 	EpisodeNo int
+}
+
+// episodeMediaInfo 取单集 media_info：集上已探测的优先，单文件剧集回落到条目级。
+func episodeMediaInfo(item *model.MediaItem, ep *model.EpisodeInfo) string {
+	if ep != nil && ep.MediaInfo != "" {
+		return ep.MediaInfo
+	}
+	if item != nil {
+		return item.MediaInfo
+	}
+	return ""
 }
 
 func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
@@ -49,15 +61,21 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 			if l.videos[i].ID == uint(n) {
 				it := &l.videos[i]
 				rawPath, name := MediaItemFilePath(it), it.FileName
+				mediaInfo := it.MediaInfo
 				// 文件夹型电影条目：FileName 是文件夹名，真正的视频文件在
 				// episodes[0]，直接拿文件夹路径去取直链会 500
 				if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
 					rawPath = MediaEpisodeFilePath(it, &eps[0])
 					name = eps[0].FileName
+					// 文件夹型电影若在首集上已有 media_info，优先使用集的
+					if eps[0].MediaInfo != "" {
+						mediaInfo = eps[0].MediaInfo
+					}
 				}
 				return &embyPlayTarget{
 					Item: it, RawPath: rawPath, Container: embyExt(name),
-					Size: it.FileSize, Name: name, Duration: it.Duration, ItemID: it.ID,
+					Size: it.FileSize, Name: name, Duration: it.Duration,
+					MediaInfo: mediaInfo, ItemID: it.ID,
 				}, true
 			}
 		}
@@ -68,7 +86,8 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		}
 		return &embyPlayTarget{
 			Item: it, RawPath: MediaItemFilePath(it), Container: embyExt(it.FileName),
-			Size: it.FileSize, Name: it.FileName, Duration: it.Duration, ItemID: it.ID,
+			Size: it.FileSize, Name: it.FileName, Duration: it.Duration,
+			MediaInfo: it.MediaInfo, ItemID: it.ID,
 		}, true
 	case strings.HasPrefix(id, "ep-"):
 		ep := l.findEpisode(id)
@@ -82,7 +101,8 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		return &embyPlayTarget{
 			Item: ep.Item, Episode: &ep.Episode, RawPath: raw, Container: embyExt(raw),
 			Size: ep.Item.FileSize, Name: ep.Episode.FileName, Duration: ep.Item.Duration,
-			ItemID: ep.Item.ID, EpisodeNo: ep.Index,
+			MediaInfo: episodeMediaInfo(ep.Item, &ep.Episode),
+			ItemID:    ep.Item.ID, EpisodeNo: ep.Index,
 		}, true
 	}
 	return nil, false
@@ -150,10 +170,8 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		AddApiKeyToDirectStreamUrl: false,
 		DefaultSubtitleStreamIndex: subtitleIndex,
 	}
-	// 仅对电影条目应用持久化的 media_info：剧集目前还没有逐集技术信息。
-	if strings.HasPrefix(lib.origID(id), "mv-") {
-		applyEmbyMediaInfo(&source, target.Item.MediaInfo, target.Duration)
-	}
+	// 统一应用持久化的 media_info：电影用条目级，剧集用逐集信息（无则回落条目级）
+	applyEmbyMediaInfo(&source, target.MediaInfo, target.Duration)
 	c.JSON(200, gin.H{
 		"MediaSources":  []embyMediaSource{source},
 		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),

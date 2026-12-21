@@ -129,6 +129,9 @@ type EpisodeInfo struct {
 	// 扫描时会从「第一季 / Season 1 / S01」这类子目录名解析出来，
 	// 一部剧的多个季合并成一条记录后，靠它才能在播放器 / Emby 里按季分开。
 	Season int `json:"season,omitempty"`
+	// MediaInfo 单集媒体技术信息 JSON（格式同 MediaItem.MediaInfo）；
+	// omitempty 保证旧数据 / 未探测的集不会多出该字段。
+	MediaInfo string `json:"media_info,omitempty"`
 }
 
 // MediaScanProgress 扫描进度（内存中维护，不持久化）
