@@ -66,6 +66,7 @@ type MediaItem struct {
 	ScrapedName string  `json:"scraped_name"`
 	Description string  `gorm:"type:text"               json:"description"`
 	Cover       string  `json:"cover"`                                  // 封面URL或本地路径
+	Backdrop    string  `json:"backdrop"`                               // 背景图URL或本地路径
 	ReleaseDate string  `json:"release_date"`                           // 发布时间，格式 YYYY-MM-DD
 	Rating      float32 `json:"rating"`                                 // 评分 0-10
 	Genre       string  `json:"genre"`                                  // 类型，逗号分隔，如 "动作,科幻"

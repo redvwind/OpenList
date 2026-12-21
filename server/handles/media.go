@@ -282,6 +282,7 @@ type UpdateMediaItemReq struct {
 	ScrapedName *string  `json:"scraped_name"`
 	Description *string  `json:"description"`
 	Cover       *string  `json:"cover"`
+	Backdrop    *string  `json:"backdrop"`
 	ReleaseDate *string  `json:"release_date"`
 	Rating      *float32 `json:"rating"`
 	Genre       *string  `json:"genre"`
@@ -369,6 +370,10 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 		common.ErrorStrResp(c, "封面数据过大（上限 12MB）", 400)
 		return
 	}
+	if req.Backdrop != nil && len(*req.Backdrop) > maxCoverFieldLen {
+		common.ErrorStrResp(c, "背景图数据过大（上限 12MB）", 400)
+		return
+	}
 
 	item, err := db.GetMediaItemByID(req.ID)
 	if err != nil {
@@ -386,6 +391,7 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 	setStr(&item.ScrapedName, req.ScrapedName)
 	setStr(&item.Description, req.Description)
 	setStr(&item.Cover, req.Cover)
+	setStr(&item.Backdrop, req.Backdrop)
 	setStr(&item.ReleaseDate, req.ReleaseDate)
 	setStr(&item.Genre, req.Genre)
 	setStr(&item.Authors, req.Authors)

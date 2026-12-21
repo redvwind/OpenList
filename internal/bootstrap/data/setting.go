@@ -283,6 +283,8 @@ func InitialSettings() []model.SettingItem {
 			Help: `Google Books API Key，可留空（无 Key 时配额较低）；申请地址 https://developers.google.com/books/docs/v1/using#APIKey`},
 		{Key: conf.MediaDownloadCover, Value: "false", Type: conf.TypeBool, Group: model.MEDIA, Flag: model.PRIVATE,
 			Help: `开启后把 TMDB / Google Books / OpenLibrary 等返回的封面链接下载到下方缩略图存储路径，而不是直接保存图片链接`},
+		{Key: conf.MediaImageProxyBase, Value: "", Type: conf.TypeString, Group: model.MEDIA, Flag: model.PRIVATE,
+			Help: `TMDB 图片镜像/代理根地址（如 https://img.example.com），非空时 image.tmdb.org 的图片会改写到该地址并保留路径；留空不重写`},
 		{Key: conf.MediaEnabled, Value: "false", Type: conf.TypeBool, Group: model.MEDIA, Flag: model.PUBLIC,
 			Help: `媒体库总开关。关闭时媒体库相关页面、API 与协议端点全部不可用（返回 404），与未安装媒体库时表现一致`},
 		{Key: conf.MediaEmbyEnabled, Value: "false", Type: conf.TypeBool, Group: model.MEDIA, Flag: model.PRIVATE,
