@@ -1371,3 +1371,27 @@ func embyImageTag(item *model.MediaItem) string {
 	}
 	return embyHash(item.Cover + item.UpdatedAt.String())
 }
+
+// embyBackdropTag 返回背景图 tag：优先 Backdrop，未刮削到背景图时回退封面，
+// 保证客户端在重新刮削前也能拿到 BackdropImageTags。
+func embyBackdropTag(item *model.MediaItem) string {
+	src := strings.TrimSpace(item.Backdrop)
+	if src == "" {
+		src = strings.TrimSpace(item.Cover)
+	}
+	if src == "" {
+		return ""
+	}
+	return embyHash(src + item.UpdatedAt.String())
+}
+
+// setEmbyItemImageTags 统一设置条目图片 tag：有封面时设置 Primary，有背景图
+// （或封面回退）时设置 BackdropImageTags。
+func setEmbyItemImageTags(e *embyItem, item *model.MediaItem) {
+	if tag := embyImageTag(item); tag != "" {
+		e.ImageTags["Primary"] = tag
+	}
+	if tag := embyBackdropTag(item); tag != "" {
+		e.BackdropImageTags = []string{tag}
+	}
+}

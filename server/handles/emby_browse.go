@@ -594,9 +594,7 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 		ProviderIds:     map[string]string{},
 		LocationType:    "FileSystem",
 	}
-	if tag := embyImageTag(it); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, it)
 	if it.ExternalID != "" {
 		e.ProviderIds["Tmdb"] = it.ExternalID
 	}
@@ -621,9 +619,7 @@ func (l *embyLibrary) seriesItem(s *embySeries) *embyItem {
 		ProviderIds:    map[string]string{},
 		UserData:       &embyUserData{},
 	}
-	if tag := embyImageTag(&s.Items[0]); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, &s.Items[0])
 	if s.Items[0].ExternalID != "" {
 		e.ProviderIds["Tmdb"] = s.Items[0].ExternalID
 	}
@@ -692,8 +688,10 @@ func (l *embyLibrary) seasonItem(s *embySeries, season int) *embyItem {
 		UserData:     &embyUserData{UnplayedItemCount: unplayed},
 	}
 	if len(s.Items) > 0 {
-		if tag := embyImageTag(&s.Items[0]); tag != "" {
-			e.ImageTags["Primary"] = tag
+		setEmbyItemImageTags(e, &s.Items[0])
+		if tag := embyBackdropTag(&s.Items[0]); tag != "" {
+			e.ParentBackdropItemId = e.SeriesId
+			e.ParentBackdropImageTags = []string{tag}
 		}
 	}
 	return e
@@ -735,8 +733,10 @@ func (l *embyLibrary) episodeItem(ep *embyEpisode) *embyItem {
 		ProviderIds:       map[string]string{},
 		LocationType:      "FileSystem",
 	}
-	if tag := embyImageTag(ep.Item); tag != "" {
-		e.ImageTags["Primary"] = tag
+	setEmbyItemImageTags(e, ep.Item)
+	if tag := embyBackdropTag(ep.Item); tag != "" {
+		e.ParentBackdropItemId = e.SeriesId
+		e.ParentBackdropImageTags = []string{tag}
 	}
 	return e
 }
@@ -759,9 +759,7 @@ func (l *embyLibrary) albumItem(al *embyAlbum) *embyItem {
 		ImageTags:      map[string]string{},
 		UserData:       &embyUserData{},
 	}
-	if tag := embyImageTag(&al.Items[0]); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, &al.Items[0])
 	return e
 }
 
@@ -803,9 +801,7 @@ func (l *embyLibrary) songItem(it *model.MediaItem) *embyItem {
 		ProviderIds:     map[string]string{},
 		LocationType:    "FileSystem",
 	}
-	if tag := embyImageTag(it); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, it)
 	return e
 }
 
@@ -1439,9 +1435,7 @@ func (l *embyLibrary) resolveItem(id string) (*embyItem, bool) {
 				ImageTags: map[string]string{}, UserData: &embyUserData{},
 				LocationType: "FileSystem",
 			}
-			if tag := embyImageTag(&l.music[i]); tag != "" {
-				e.ImageTags["Primary"] = tag
-			}
+			setEmbyItemImageTags(e, &l.music[i])
 			return e, true
 		}
 	case strings.HasPrefix(id, "lib-") || id == "root":
@@ -1719,9 +1713,7 @@ func embyArtists(c *gin.Context, user *model.User, albumOnly bool) {
 			ImageTags: map[string]string{}, UserData: &embyUserData{},
 			LocationType: "FileSystem",
 		}
-		if tag := embyImageTag(it); tag != "" {
-			e.ImageTags["Primary"] = tag
-		}
+		setEmbyItemImageTags(e, it)
 		items = append(items, e)
 	}
 	start, limit := embyPaging(c)

@@ -12,11 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/media"
 	"github.com/OpenListTeam/OpenList/v4/internal/media/imgmime"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 )
@@ -232,7 +234,19 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		c.Status(404)
 		return
 	}
-	serveEmbyCover(c, mediaItem)
+	serveEmbyImage(c, mediaItem, embyImageTypeFromSegs(segs))
+}
+
+// embyImageTypeFromSegs 从 /Items/{id}/Images/{type} 路径中取图片类型，默认 Primary
+func embyImageTypeFromSegs(segs []string) string {
+	for i, s := range segs {
+		if strings.EqualFold(s, "images") && i+1 < len(segs) {
+			if t := strings.TrimSpace(segs[i+1]); t != "" {
+				return strings.ToLower(t)
+			}
+		}
+	}
+	return "primary"
 }
 
 // episodeSourceItem 按 ep-<itemID>-<season>-<num>（兼容旧的两段格式）在库内
@@ -252,7 +266,18 @@ func (l *embyLibrary) episodeSourceItem(id string) (*model.MediaItem, bool) {
 }
 
 func serveEmbyCover(c *gin.Context, item *model.MediaItem) {
+	serveEmbyImage(c, item, "primary")
+}
+
+// serveEmbyImage 输出指定类型的图片：Backdrop 优先使用 item.Backdrop，
+// 未刮削到背景图时回退封面；其他类型保持使用封面。
+func serveEmbyImage(c *gin.Context, item *model.MediaItem, imageType string) {
 	cover := strings.TrimSpace(item.Cover)
+	if strings.EqualFold(imageType, "backdrop") {
+		if backdrop := strings.TrimSpace(item.Backdrop); backdrop != "" {
+			cover = backdrop
+		}
+	}
 	if cover == "" {
 		c.Status(404)
 		return
@@ -283,11 +308,25 @@ func serveEmbyCover(c *gin.Context, item *model.MediaItem) {
 		return
 	}
 	if strings.HasPrefix(cover, "http://") || strings.HasPrefix(cover, "https://") {
-		c.Redirect(302, cover)
+		c.Redirect(302, rewriteImageProxy(cover))
 		return
 	}
 	// 本地缩略图路径
 	c.Redirect(302, SignedStreamURL(c, cover))
+}
+
+// rewriteImageProxy 按 media_image_proxy_base 设置把 image.tmdb.org 的图片
+// 重写到镜像/代理根地址并保留路径与查询参数；其他地址原样返回。
+func rewriteImageProxy(raw string) string {
+	base := strings.TrimSpace(setting.GetStr(conf.MediaImageProxyBase))
+	if base == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Hostname(), "image.tmdb.org") {
+		return raw
+	}
+	return strings.TrimRight(base, "/") + u.RequestURI()
 }
 
 // ==================== 歌词 ====================
