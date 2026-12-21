@@ -1,7 +1,13 @@
 package handles
 
 import (
+	"encoding/json"
+	"net/http"
+	"strconv"
 	"testing"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 )
 
 func TestParseEmbyMediaInfoAndStreams(t *testing.T) {
@@ -97,5 +103,140 @@ func TestApplyEmbyMediaInfo(t *testing.T) {
 	applyEmbyMediaInfo(source3, "", 33)
 	if source3.Size != 7 || source3.RunTimeTicks != embyTicks(33) || len(source3.MediaStreams) != 1 {
 		t.Errorf("empty media_info should leave source unchanged: %+v", source3)
+	}
+}
+
+// 构造带逐集 media_info 的剧集库：S01E01 有逐集信息，S01E02 没有。
+func setupEmbyEpisodeMediaInfoTest(t *testing.T) (*model.User, *model.MediaItem) {
+	t.Helper()
+	_, user := setupEmbySecurityTest(t)
+	if err := db.SaveMediaConfig(&model.MediaConfig{MediaType: model.MediaTypeVideo, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	ep1Info := `{"container":"mkv","size":111,"duration":2400,"bitrate":5000000,"streams":[{"type":"Video","codec":"hevc","width":3840,"height":2160,"bitrate":4500000}]}`
+	eps := []model.EpisodeInfo{
+		{FileName: "S01E01.mkv", Index: 1, Season: 1, Title: "第一集", MediaInfo: ep1Info},
+		{FileName: "S01E02.mkv", Index: 2, Season: 1, Title: "第二集"},
+	}
+	raw, err := json.Marshal(eps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &model.MediaItem{
+		MediaType:  model.MediaTypeVideo,
+		FolderPath: "/tv",
+		FileName:   "show",
+		IsFolder:   true,
+		VideoType:  "tv",
+		Episodes:   string(raw),
+	}
+	if err := db.UpdateMediaItem(item); err != nil {
+		t.Fatal(err)
+	}
+	return user, item
+}
+
+func playbackInfoSource(t *testing.T, user *model.User, id string) embyMediaSource {
+	t.Helper()
+	lib := loadEmbyLibrary(user)
+	c, w := newEmbyTestContext(http.MethodGet, "/Items/"+id+"/PlaybackInfo", "", "192.0.2.60:1234")
+	embyPlaybackInfo(c, lib, id)
+	if w.Code != 200 {
+		t.Fatalf("PlaybackInfo status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		MediaSources []embyMediaSource
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.MediaSources) != 1 {
+		t.Fatalf("MediaSources len = %d, want 1", len(resp.MediaSources))
+	}
+	return resp.MediaSources[0]
+}
+
+func TestEmbyPlaybackInfoAppliesEpisodeMediaInfo(t *testing.T) {
+	user, item := setupEmbyEpisodeMediaInfoTest(t)
+	itemID := strconv.FormatUint(uint64(item.ID), 10)
+
+	// S01E01：逐集 media_info 生效
+	src := playbackInfoSource(t, user, "ep-"+itemID+"-1-1")
+	if src.Size != 111 || src.Bitrate != 5000000 || src.RunTimeTicks != embyTicks(2400) {
+		t.Fatalf("ep1 source = size %d bitrate %d ticks %d", src.Size, src.Bitrate, src.RunTimeTicks)
+	}
+	if len(src.MediaStreams) != 1 || src.MediaStreams[0].Width != 3840 || src.MediaStreams[0].Codec != "hevc" {
+		t.Fatalf("ep1 streams = %+v", src.MediaStreams)
+	}
+
+	// S01E02：没有逐集信息，保持原有默认流
+	src2 := playbackInfoSource(t, user, "ep-"+itemID+"-1-2")
+	if src2.Size != 0 || src2.RunTimeTicks != 0 {
+		t.Fatalf("ep2 should not have media_info applied: size %d ticks %d", src2.Size, src2.RunTimeTicks)
+	}
+	if len(src2.MediaStreams) != 1 || src2.MediaStreams[0].Type != "Video" {
+		t.Fatalf("ep2 streams = %+v", src2.MediaStreams)
+	}
+}
+
+func TestEmbyEpisodeItemDurationFromMediaInfo(t *testing.T) {
+	user, item := setupEmbyEpisodeMediaInfoTest(t)
+	lib := &embyLibrary{user: user, videos: []model.MediaItem{*item}}
+	ep := lib.findEpisode("ep-" + strconv.FormatUint(uint64(item.ID), 10) + "-1-1")
+	if ep == nil {
+		t.Fatal("episode not found")
+	}
+	dto := lib.episodeItem(ep)
+	if dto.RunTimeTicks != embyTicks(2400) {
+		t.Fatalf("episode RunTimeTicks = %d, want %d", dto.RunTimeTicks, embyTicks(2400))
+	}
+}
+
+func TestEmbyPlaybackInfoMovieFolderPrefersEpisodeMediaInfo(t *testing.T) {
+	_, user := setupEmbySecurityTest(t)
+	if err := db.SaveMediaConfig(&model.MediaConfig{MediaType: model.MediaTypeVideo, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	mkEpisodes := func(name, epInfo string) string {
+		eps := []model.EpisodeInfo{{FileName: name, Index: 1, Title: "正片", MediaInfo: epInfo}}
+		raw, err := json.Marshal(eps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	item := &model.MediaItem{
+		MediaType:  model.MediaTypeVideo,
+		FolderPath: "/movies",
+		FileName:   "film",
+		IsFolder:   true,
+		VideoType:  "movie",
+		MediaInfo:  `{"size":200,"duration":100,"streams":[{"type":"Video","codec":"h264"}]}`,
+		Episodes:   mkEpisodes("film.mkv", `{"size":300,"duration":7200,"streams":[{"type":"Video","codec":"hevc"}]}`),
+	}
+	if err := db.UpdateMediaItem(item); err != nil {
+		t.Fatal(err)
+	}
+	src := playbackInfoSource(t, user, "mv-"+strconv.FormatUint(uint64(item.ID), 10))
+	if src.Size != 300 || src.RunTimeTicks != embyTicks(7200) || len(src.MediaStreams) != 1 || src.MediaStreams[0].Codec != "hevc" {
+		t.Fatalf("movie folder source = %+v", src)
+	}
+
+	// 集上没有 media_info 时回落到条目级
+	item2 := &model.MediaItem{
+		MediaType:  model.MediaTypeVideo,
+		FolderPath: "/movies",
+		FileName:   "film2",
+		IsFolder:   true,
+		VideoType:  "movie",
+		MediaInfo:  `{"size":200,"duration":100,"streams":[{"type":"Video","codec":"h264"}]}`,
+		Episodes:   mkEpisodes("film2.mkv", ""),
+	}
+	if err := db.UpdateMediaItem(item2); err != nil {
+		t.Fatal(err)
+	}
+	src2 := playbackInfoSource(t, user, "mv-"+strconv.FormatUint(uint64(item2.ID), 10))
+	if src2.Size != 200 || src2.RunTimeTicks != embyTicks(100) || len(src2.MediaStreams) != 1 || src2.MediaStreams[0].Codec != "h264" {
+		t.Fatalf("movie folder fallback source = %+v", src2)
 	}
 }

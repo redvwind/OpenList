@@ -297,7 +297,7 @@ type UpdateMediaItemReq struct {
 	Hidden      *bool    `json:"hidden"`
 
 	// 合集 / 视频 / 音乐的扩展可编辑项
-	Episodes    *string `json:"episodes"`     // 选集 JSON：[{file_name,index,title,season}]
+	Episodes    *string `json:"episodes"`     // 选集 JSON：[{file_name,index,title,season,media_info}]
 	VideoType   *string `json:"video_type"`   // movie / tv / 空
 	Season      *int    `json:"season"`       // 季
 	Episode     *int    `json:"episode"`      // 集
@@ -312,6 +312,10 @@ const maxCoverFieldLen = 12 << 20
 
 // maxMediaInfoLen media_info 字段上限，技术信息 JSON 正常只有几 KB。
 const maxMediaInfoLen = 64 << 10
+
+// maxEpisodesFieldLen 选集字段上限：446 集量级单条目最多几十集，
+// 每集 media_info 约 0.5-2KB，2MB 足够且避免整行过大。
+const maxEpisodesFieldLen = 2 << 20
 
 // validateJSONArray 校验字段是否为合法 JSON 数组（空串允许）
 func validateJSONArray(name, raw string) error {
@@ -347,6 +351,10 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 		}
 	}
 	if req.Episodes != nil {
+		if len(*req.Episodes) > maxEpisodesFieldLen {
+			common.ErrorStrResp(c, "选集数据过大（上限 2MB）", 400)
+			return
+		}
 		raw := strings.TrimSpace(*req.Episodes)
 		if raw != "" {
 			var eps []model.EpisodeInfo

@@ -738,6 +738,12 @@ func (l *embyLibrary) episodeItem(ep *embyEpisode) *embyItem {
 		ProviderIds:       map[string]string{},
 		LocationType:      "FileSystem",
 	}
+	// 条目未记录时长时，从逐集 media_info 的 duration 填充
+	if e.RunTimeTicks == 0 {
+		if info, ok := parseEmbyMediaInfo(episodeMediaInfo(ep.Item, &ep.Episode)); ok && info.Duration > 0 {
+			e.RunTimeTicks = embyDurationTicks(info.Duration)
+		}
+	}
 	setEmbyItemImageTags(e, ep.Item)
 	if tag := embyBackdropTag(ep.Item); tag != "" {
 		e.ParentBackdropItemId = e.SeriesId
