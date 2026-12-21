@@ -172,6 +172,15 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	}
 	// 统一应用持久化的 media_info：电影用条目级，剧集用逐集信息（无则回落条目级）
 	applyEmbyMediaInfo(&source, target.MediaInfo, target.Duration)
+	if isAudio {
+		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）
+	} else {
+		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
+		if subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath); len(subs) > 0 {
+			appendExternalSubtitleStreams(&source, subs, api, id, embyRequestToken(c))
+		}
+		applyDefaultSubtitleStream(&source)
+	}
 	c.JSON(200, gin.H{
 		"MediaSources":  []embyMediaSource{source},
 		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),
@@ -464,16 +473,43 @@ func embyLyricsTrackEvents(content string, durationSec int) []gin.H {
 }
 
 // embySubtitleStream 处理 /Items/{id}/{mediaSourceId}/Subtitles/{index}/Stream.js
-// Emby Theater 用它拉取歌词行（JSON 形式的 TrackEvents）
+// 以及 /Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}。
+// 歌曲走原有歌词逻辑；视频条目按外挂字幕返回文件内容。
 func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 	lib := loadEmbyLibrary(user)
-	item, ok := lib.songByID(lib.origID(id))
-	if !ok || item.Lyrics == "" {
-		c.JSON(200, gin.H{"TrackEvents": []any{}})
+	if item, ok := lib.songByID(lib.origID(id)); ok {
+		// 歌词原有行为保持不变（歌曲条目走原逻辑）
+		if item.Lyrics == "" {
+			c.JSON(200, gin.H{"TrackEvents": []any{}})
+			return
+		}
+		events := embyLyricsTrackEvents(item.Lyrics, item.Duration)
+		c.JSON(200, gin.H{"TrackEvents": events, "TotalRecordCount": len(events)})
 		return
 	}
-	events := embyLyricsTrackEvents(item.Lyrics, item.Duration)
-	c.JSON(200, gin.H{"TrackEvents": events, "TotalRecordCount": len(events)})
+	target, ok := lib.playTarget(id)
+	if !ok {
+		embyNotFound(c)
+		return
+	}
+	rel, ok := embyRequestedSubtitleRel(c, target)
+	if !ok {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath)
+	if rel < 0 || rel >= len(subs) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	sub := subs[rel]
+	subPath := stdpath.Join(stdpath.Dir(target.RawPath), sub.FileName)
+	// 再校验一次路径权限，避免越权访问
+	if !CanUserAccessPath(user, subPath) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	serveExternalSubtitle(c, subPath, sub)
 }
 
 // ==================== 播放会话 / 用户状态 ====================

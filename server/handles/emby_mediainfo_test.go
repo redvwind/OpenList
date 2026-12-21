@@ -27,8 +27,10 @@ func TestParseEmbyMediaInfoAndStreams(t *testing.T) {
 		if st.Index != i {
 			t.Errorf("stream[%d].Index = %d, want %d", i, st.Index, i)
 		}
-		if !st.IsDefault {
-			t.Errorf("stream[%d] (%s) should be default first of its type", i, st.Type)
+		// 视频/音频第一条为默认；字幕轨默认由 applyDefaultSubtitleStream 选择
+		wantDefault := st.Type != "Subtitle"
+		if st.IsDefault != wantDefault {
+			t.Errorf("stream[%d] (%s) IsDefault = %v, want %v", i, st.Type, st.IsDefault, wantDefault)
 		}
 	}
 	if streams[0].Type != "Video" || streams[0].Codec != "h264" || streams[0].Width != 1920 || streams[0].Height != 1080 || streams[0].BitRate != 7000000 {

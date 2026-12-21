@@ -65,7 +65,7 @@ func normalizeEmbyStreamType(t string) string {
 }
 
 // toMediaStreams 把持久化轨道映射为 Emby MediaStream：Index 按顺序递增，
-// 每种类型的第一条标记为默认轨道。
+// 视频/音频的第一条标记为默认轨道；字幕轨的默认标记由 applyDefaultSubtitleStream 统一选择。
 func (m *embyMediaInfo) toMediaStreams() []embyMediaStream {
 	if m == nil || len(m.Streams) == 0 {
 		return nil
@@ -85,7 +85,7 @@ func (m *embyMediaInfo) toMediaStreams() []embyMediaStream {
 			Language: s.Language,
 		}
 		key := strings.ToLower(typ)
-		if !seenType[key] {
+		if key != "subtitle" && !seenType[key] {
 			st.IsDefault = true
 			seenType[key] = true
 		}
