@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -115,6 +116,16 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		embyNotFound(c)
 		return
 	}
+	source := buildEmbyMediaSource(c, id, target, true)
+	c.JSON(200, gin.H{
+		"MediaSources":  []embyMediaSource{source},
+		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),
+	})
+}
+
+// buildEmbyMediaSource 构造直连媒体源。discoverSubs 为 true 时额外探测
+// 外挂字幕（会列目录）；条目详情只需让客户端判定可播放，传 false 避免额外请求。
+func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, discoverSubs bool) embyMediaSource {
 	api := common_ApiBase(c)
 	isAudio := target.Item.MediaType == model.MediaTypeMusic
 	kind, streamType := "Videos", "Video"
@@ -130,8 +141,13 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		q.Set("api_key", tok)
 	}
 	streamURL := fmt.Sprintf("%s/@emby/%s/%s/stream.%s?%s", api, kind, id, target.Container, q.Encode())
+	// DirectStreamUrl 必须是相对路径：标准 Emby 返回相对地址，客户端会
+	// 自行拼上服务器基址。填绝对 URL 会被部分客户端（如 Yamby）再拼一遍
+	// 基址，变成 /@emby/embyhttps://... 的畸形路径导致 404 无法播放。
+	directURL := fmt.Sprintf("/%s/%s/stream.%s?%s", kind, id, target.Container, q.Encode())
 	if target.Container == "" {
 		streamURL = fmt.Sprintf("%s/@emby/%s/%s/stream?%s", api, kind, id, q.Encode())
+		directURL = fmt.Sprintf("/%s/%s/stream?%s", kind, id, q.Encode())
 	}
 	// 必须是 Http：客户端看到 File 会当成"服务器本地文件"，
 	// 转而调用原生 LocalItemRepository 解析本地路径，必然失败（Playback Error）
@@ -166,7 +182,7 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		MediaAttachments:           []any{},
 		Formats:                    []string{},
 		RequiredHttpHeaders:        map[string]string{},
-		DirectStreamUrl:            streamURL,
+		DirectStreamUrl:            directURL,
 		AddApiKeyToDirectStreamUrl: false,
 		DefaultSubtitleStreamIndex: subtitleIndex,
 	}
@@ -176,15 +192,14 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）
 	} else {
 		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
-		if subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath); len(subs) > 0 {
-			appendExternalSubtitleStreams(&source, subs, api, id, embyRequestToken(c))
+		if discoverSubs {
+			if subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath); len(subs) > 0 {
+				appendExternalSubtitleStreams(&source, subs, api, id, embyRequestToken(c))
+			}
 		}
 		applyDefaultSubtitleStream(&source)
 	}
-	c.JSON(200, gin.H{
-		"MediaSources":  []embyMediaSource{source},
-		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),
-	})
+	return source
 }
 
 // embyStream 直接 302 到网盘 CDN 直链，省一跳签名 /d/ 中转；
@@ -219,21 +234,27 @@ var dataURIPrefix = "data:image/"
 // embyImage 返回条目封面
 func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	var lib *embyLibrary
+	anonTagOnly := false
 	if user, ok := embyAuth(c); ok {
 		lib = loadEmbyLibrary(user)
 	} else if c.IsAborted() {
 		return
 	} else if allowAnon {
-		// Emby 客户端的封面 URL 不带 token，只能允许匿名访问；
-		// 但必须按访客身份做权限过滤，否则等于把整个媒体库（含 hidden、
-		// base_path 之外、meta 受保护的条目）的封面暴露给未登录用户。
-		// 访客被禁用时直接拒绝，不能退化成「全库可见」。
+		// 部分 Emby 客户端（如 Yamby）的封面 URL 不带 token，只能允许匿名访问。
+		// 访客启用时按访客身份做权限过滤；访客被禁用时退化为 tag 能力校验：
+		// 图片 URL 携带的 tag 是封面内容的哈希，只有拿到过条目数据的客户端
+		// 才知道正确 tag，校验通过才放行，避免把全库封面暴露给未登录用户。
 		guest, err := op.GetGuest()
-		if err != nil || guest.Disabled {
+		if err == nil && !guest.Disabled {
+			lib = loadEmbyLibrary(guest)
+		} else if c.Query("tag") != "" {
+			anonTagOnly = true
+			probe := &model.User{BasePath: "/"}
+			lib = loadEmbyLibrary(probe)
+		} else {
 			embyUnauthorized(c)
 			return
 		}
-		lib = loadEmbyLibrary(guest)
 	} else {
 		embyUnauthorized(c)
 		return
@@ -285,6 +306,16 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	if mediaItem == nil {
 		c.Status(404)
 		return
+	}
+	if anonTagOnly {
+		want := embyImageTag(mediaItem)
+		if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
+			want = embyBackdropTag(mediaItem)
+		}
+		if want == "" || subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(want)) != 1 {
+			embyUnauthorized(c)
+			return
+		}
 	}
 	serveEmbyImage(c, mediaItem, embyImageTypeFromSegs(segs))
 }
