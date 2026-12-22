@@ -28,6 +28,10 @@ type embyMediaInfoStream struct {
 	Bitrate  int    `json:"bitrate"`
 	Channels int    `json:"channels"`
 	Language string `json:"language"`
+	// 画质扩展字段（可选）：部分探测/手工数据会写入 HDR / 色彩传输 / Dolby Vision 信息
+	HDR           string `json:"hdr"`
+	ColorTransfer string `json:"color_transfer"`
+	DolbyVision   bool   `json:"dolby_vision"`
 }
 
 // parseEmbyMediaInfo 解析持久化的 media_info；空串或非法 JSON 返回 false。
