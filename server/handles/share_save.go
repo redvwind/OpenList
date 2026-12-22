@@ -12,6 +12,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/drivers/115_open"
 	"github.com/OpenListTeam/OpenList/v4/drivers/quark_uc"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
@@ -41,13 +42,13 @@ func ShareSave(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	target, err := fs.Get(ctx, req.TargetPath, &fs.GetArgs{})
-	if err != nil {
-		common.ErrorResp(c, fmt.Errorf("target_path: %w", err), 400)
+	if err := checkShareSaveTargetPath(req.Type, req.TargetPath); err != nil {
+		common.ErrorResp(c, err, 400)
 		return
 	}
-	if !target.IsDir() {
-		common.ErrorResp(c, fmt.Errorf("target_path is not a directory"), 400)
+	target, err := resolveShareSaveTarget(ctx, req.TargetPath)
+	if err != nil {
+		common.ErrorResp(c, fmt.Errorf("target_path: %w", err), 400)
 		return
 	}
 	switch req.Type {
@@ -111,6 +112,50 @@ func ShareSave(c *gin.Context) {
 	default:
 		common.ErrorResp(c, fmt.Errorf("type must be 115 or quark"), 400)
 	}
+}
+
+// checkShareSaveTargetPath 校验 target_path 落在与 type 对应的挂载下，
+// 避免把另一网盘的目录 id 当作本网盘 fid 传给转存接口。
+func checkShareSaveTargetPath(typ, targetPath string) error {
+	p := utils.FixAndCleanPath(targetPath)
+	switch typ {
+	case "quark":
+		if p == "/quark" || strings.HasPrefix(p, "/quark/") {
+			return nil
+		}
+	case "115":
+		if p == "/115" || strings.HasPrefix(p, "/115/") ||
+			p == "/115-ops" || strings.HasPrefix(p, "/115-ops/") {
+			return nil
+		}
+	default:
+		return fmt.Errorf("type must be 115 or quark")
+	}
+	return fmt.Errorf("target_path %q is not under the %s mount", targetPath, typ)
+}
+
+// resolveShareSaveTarget 解析 target_path 为带真实 id 的目录对象。
+// 必须排除 Temp 对象：op.MakeDir 会把一个 id 为空的 Temp 占位对象写入
+// 父目录缓存，普通 fs.Get 会直接返回它，拿到的空 id 传给转存接口后
+// 夸克会落到默认「来自：分享」目录、115 会落到默认位置，表现为
+// target_path 被忽略。excludeTemp=true 会在命中 Temp 时刷新父目录列表，
+// 拿到服务端真实 fid；解析后仍为空 id 则直接报错，绝不静默转存。
+func resolveShareSaveTarget(ctx context.Context, targetPath string) (model.Obj, error) {
+	storage, actualPath, err := op.GetStorageAndActualPath(utils.FixAndCleanPath(targetPath))
+	if err != nil {
+		return nil, err
+	}
+	target, err := op.Get(ctx, storage, actualPath, true)
+	if err != nil {
+		return nil, err
+	}
+	if !target.IsDir() {
+		return nil, fmt.Errorf("target_path is not a directory")
+	}
+	if target.GetID() == "" {
+		return nil, fmt.Errorf("target_path resolved to empty id")
+	}
+	return target, nil
 }
 
 // receive115Share 用 /115-ops cookie 挂载原生转存分享顶层条目到目标目录。
@@ -190,7 +235,7 @@ func save115Share(ctx context.Context, shareCode, receiveCode, targetPath, targe
 						failed = append(failed, subPath+": mkdir "+err.Error())
 						continue
 					}
-					sub, err := fs.Get(ctx, subPath, &fs.GetArgs{})
+					sub, err := resolveShareSaveTarget(ctx, subPath)
 					if err != nil {
 						failed = append(failed, subPath+": "+err.Error())
 						continue

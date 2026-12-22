@@ -10,10 +10,18 @@ import (
 	"github.com/go-resty/resty/v2"
 )
 
+// shareSavePollInterval 是转存任务轮询间隔（测试可调小）。
+var shareSavePollInterval = 2 * time.Second
+
 // ShareSave 把夸克/UC 分享转存到自己的网盘目录（targetFid 为目标目录 fid，
 // 根目录为 "0"）。链路：share token -> share detail -> save -> poll task，
 // 与 mediary-scout 已验证实现一致。返回转存的文件/目录名列表。
+// targetFid 为空时夸克会把文件落到默认「来自：分享」目录而非目标目录，
+// 因此空值直接报错，绝不静默转存。
 func (d *QuarkOrUC) ShareSave(ctx context.Context, pwdID, passcode, targetFid string) ([]string, error) {
+	if targetFid == "" {
+		return nil, fmt.Errorf("share save: empty target fid")
+	}
 	// 1. share token
 	var tokenResp struct {
 		Data struct {
@@ -85,36 +93,35 @@ func (d *QuarkOrUC) ShareSave(ctx context.Context, pwdID, passcode, targetFid st
 
 	// 4. poll task
 	taskID := saveResp.Data.TaskID
-	if taskID != "" {
-		for i := 0; i < 150; i++ {
-			select {
-			case <-ctx.Done():
-				return names, ctx.Err()
-			case <-time.After(2 * time.Second):
-			}
-			body, err := d.request("/task", http.MethodGet, func(req *resty.Request) {
-				req.SetQueryParams(map[string]string{"task_id": taskID, "retry_index": "0"})
-			}, nil)
-			if err != nil {
-				return names, fmt.Errorf("share save poll: %w", err)
-			}
-			var taskResp struct {
-				Data struct {
-					Status int `json:"status"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(body, &taskResp); err != nil {
-				return names, err
-			}
-			if taskResp.Data.Status == 2 {
-				break
-			}
-			if taskResp.Data.Status == 3 {
-				return names, fmt.Errorf("share save task failed: %s", string(body))
-			}
+	done := taskID == ""
+	for i := 0; i < 150 && !done; i++ {
+		select {
+		case <-ctx.Done():
+			return names, ctx.Err()
+		case <-time.After(shareSavePollInterval):
+		}
+		body, err := d.request("/task", http.MethodGet, func(req *resty.Request) {
+			req.SetQueryParams(map[string]string{"task_id": taskID, "retry_index": "0"})
+		}, nil)
+		if err != nil {
+			return names, fmt.Errorf("share save poll: %w", err)
+		}
+		var taskResp struct {
+			Data struct {
+				Status int `json:"status"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(body, &taskResp); err != nil {
+			return names, err
+		}
+		switch taskResp.Data.Status {
+		case 2:
+			done = true
+		case 3:
+			return names, fmt.Errorf("share save task failed: %s", string(body))
 		}
 	}
-	if taskID != "" {
+	if !done {
 		return names, fmt.Errorf("share save task %s not done in time", taskID)
 	}
 	return names, nil

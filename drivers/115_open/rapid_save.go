@@ -2,6 +2,7 @@ package _115_open
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	sdk "github.com/OpenListTeam/115-sdk-go"
@@ -19,6 +20,9 @@ type RapidSaveResult struct {
 // （调用方按 SignCheck 范围取内容算 SHA1 后带 SignKey/SignVal 重试）；
 // 其他状态表示未命中（需要真实上传，本接口不做）。
 func (d *Open115) RapidSave(ctx context.Context, dirID, name string, size int64, sha1, preID, signKey, signVal string) (*RapidSaveResult, error) {
+	if dirID == "" {
+		return nil, fmt.Errorf("rapid save: empty target dir id")
+	}
 	if err := d.WaitLimit(ctx); err != nil {
 		return nil, err
 	}
