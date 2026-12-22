@@ -57,7 +57,7 @@ func normalizeLibraryKey(s string) string {
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
 		switch r {
 		case ' ', '\t', '.', '_', '-', '·', '(', ')', '（', '）', '[', ']', '【', '】', '/', '\\':
-			continue
+			b.WriteByte(' ')
 		}
 		b.WriteRune(r)
 	}
@@ -180,6 +180,10 @@ type embyLibrary struct {
 	userData map[[2]uint]*model.MediaUserData
 	// ids 保存 GUID -> 内部可读 ID 的映射，客户端只会回传 GUID
 	ids map[string]string
+
+	// movieGroupCache/movieGroupByItem 懒加载的多版本电影分组缓存（仅在当前实例内有效）
+	movieGroupCache  []*embyMovieGroup
+	movieGroupByItem map[uint]*embyMovieGroup
 }
 
 func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
@@ -838,10 +842,11 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 		CommunityRating: it.Rating,
 		PremiereDate:    it.ReleaseDate,
 		DateCreated:     embyTimeStr(it.CreatedAt),
-		UserData:        l.userDataOf(it.ID, 0),
-		ImageTags:       map[string]string{},
-		ProviderIds:     map[string]string{},
-		LocationType:    "FileSystem",
+		// 多版本电影的进度挂在代表条目上，即使直接请求某个版本条目也读取同一份进度
+		UserData:     l.userDataOf(l.movieGroupRepresentativeItemID(it.ID), 0),
+		ImageTags:    map[string]string{},
+		ProviderIds:  map[string]string{},
+		LocationType: "FileSystem",
 	}
 	if e.RunTimeTicks == 0 {
 		if info, ok := parseEmbyMediaInfo(it.MediaInfo); ok && info.Duration > 0 {
@@ -852,6 +857,10 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 	l.setEmbyItemMetadata(e, it, mediaInfo, rawPath, extraNames...)
 	if it.ExternalID != "" {
 		e.ProviderIds["Tmdb"] = it.ExternalID
+	}
+	// 多版本电影：MediaSourceCount 反映实际版本数
+	if g := l.movieGroupForItem(it.ID); g != nil {
+		e.MediaSourceCount = len(g.Versions)
 	}
 	return e
 }
@@ -1127,12 +1136,11 @@ func (l *embyLibrary) songByID(id string) (*model.MediaItem, bool) {
 func (l *embyLibrary) viewItems() []*embyItem {
 	movieCounts := map[string]int{}
 	seriesCounts := map[string]int{}
-	for i := range l.videos {
-		it := &l.videos[i]
-		if isEmbySeriesItem(it) {
+	for _, g := range l.movieGroups() {
+		if g.Representative == nil {
 			continue
 		}
-		movieCounts[l.libraryOf(it)]++
+		movieCounts[l.libraryOf(g.Representative)]++
 	}
 	for _, s := range l.seriesList() {
 		lib := s.Library
@@ -1245,12 +1253,11 @@ func (l *embyLibrary) childrenOf(parentID string) []*embyItem {
 		return l.viewItems()
 	case isEmbyVideoLibraryID(parentID):
 		var out []*embyItem
-		for i := range l.videos {
-			it := &l.videos[i]
-			if l.libraryOf(it) != parentID || isEmbySeriesItem(it) {
+		for _, g := range l.movieGroups() {
+			if g.Representative == nil || l.libraryOf(g.Representative) != parentID {
 				continue
 			}
-			out = append(out, l.movieItem(it))
+			out = append(out, l.movieItem(g.Representative))
 		}
 		for _, s := range l.seriesList() {
 			lib := s.Library
@@ -1324,11 +1331,10 @@ func (l *embyLibrary) childrenOf(parentID string) []*embyItem {
 // allItems 返回媒体库全部条目（用于搜索/递归）
 func (l *embyLibrary) allItems() []*embyItem {
 	var out []*embyItem
-	for i := range l.videos {
-		if isEmbySeriesItem(&l.videos[i]) {
-			continue
+	for _, g := range l.movieGroups() {
+		if g.Representative != nil {
+			out = append(out, l.movieItem(g.Representative))
 		}
-		out = append(out, l.movieItem(&l.videos[i]))
 	}
 	for _, s := range l.seriesList() {
 		out = append(out, l.seriesItem(s))
@@ -1371,9 +1377,9 @@ func (l *embyLibrary) allItemsFor(include []string) []*embyItem {
 	want := func(t string) bool { return embyInList(include, t) }
 	var out []*embyItem
 	if want("Movie") {
-		for i := range l.videos {
-			if !isEmbySeriesItem(&l.videos[i]) {
-				out = append(out, l.movieItem(&l.videos[i]))
+		for _, g := range l.movieGroups() {
+			if g.Representative != nil {
+				out = append(out, l.movieItem(g.Representative))
 			}
 		}
 	}
@@ -1789,8 +1795,9 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 	// 只看 item.MediaSources 是否非空来决定是否显示播放按钮，
 	// 不带的话详情页没有播放入口（PlaybackInfo 本身是正常的）。
 	if target, ok := lib.playTarget(id); ok {
-		item.MediaSources = []embyMediaSource{buildEmbyMediaSource(c, id, target, false)}
-		item.MediaSourceCount = 1
+		sources := buildEmbySourcesForID(c, lib, id, target, embyRequestedMediaSourceID(c), false)
+		item.MediaSources = sources
+		item.MediaSourceCount = len(sources)
 	}
 	// 有歌词的歌曲在详情里也带上媒体源：客户端歌词面板读取
 	// item.MediaSources[0].DefaultSubtitleStreamIndex 来定位歌词轨
@@ -1944,9 +1951,9 @@ func embyLatest(c *gin.Context, lib *embyLibrary) {
 	var items []*embyItem
 	if MediaTypeEnabled(model.MediaTypeVideo) {
 		var movies []model.MediaItem
-		for i := range lib.videos {
-			if !isEmbySeriesItem(&lib.videos[i]) {
-				movies = append(movies, lib.videos[i])
+		for _, g := range lib.movieGroups() {
+			if g.Representative != nil {
+				movies = append(movies, *g.Representative)
 			}
 		}
 		sort.Slice(movies, func(i, j int) bool { return movies[i].CreatedAt.After(movies[j].CreatedAt) })
@@ -1987,6 +1994,9 @@ func embyResume(c *gin.Context, lib *embyLibrary) {
 		id := fmt.Sprintf("mv-%d", row.ItemID)
 		if row.EpisodeIndex > 0 {
 			id = lib.resumeEpisodeID(row.ItemID, row.EpisodeIndex)
+		} else {
+			// 多版本电影统一解析到代表条目，避免旧版本条目 ID 指向列表里不存在的条目
+			id = fmt.Sprintf("mv-%d", lib.movieGroupRepresentativeItemID(row.ItemID))
 		}
 		if it, ok := lib.resolveItem(id); ok {
 			if it.UserData == nil {
@@ -2005,12 +2015,7 @@ func embyResume(c *gin.Context, lib *embyLibrary) {
 func embyItemCounts(c *gin.Context, user *model.User) {
 	lib := loadEmbyLibrary(user)
 	movies, series, episodes, songs, albums := 0, 0, 0, 0, 0
-	for i := range lib.videos {
-		if isEmbySeriesItem(&lib.videos[i]) {
-			continue
-		}
-		movies++
-	}
+	movies = len(lib.movieGroups())
 	for range lib.seriesList() {
 		series++
 	}
