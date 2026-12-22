@@ -430,6 +430,7 @@ func stripTrailingNoise(s string) string {
 
 const tmdbDefaultBaseURL = "https://api.themoviedb.org"
 const tmdbImageBase = "https://image.tmdb.org/t/p/w500"
+const tmdbBackdropBase = "https://image.tmdb.org/t/p/w1280"
 
 // TMDBStats TMDB 刮削统计（线程安全：原子计数）
 // 仅记录一次进程级别的累积值；如需更精细可按 ScraperID 分桶
@@ -513,6 +514,7 @@ type tmdbSearchResult struct {
 		Name         string  `json:"name"` // 电视剧用name
 		Overview     string  `json:"overview"`
 		PosterPath   string  `json:"poster_path"`
+		BackdropPath string  `json:"backdrop_path"`
 		ReleaseDate  string  `json:"release_date"`
 		FirstAirDate string  `json:"first_air_date"` // 电视剧
 		VoteAverage  float32 `json:"vote_average"`
@@ -523,13 +525,14 @@ type tmdbSearchResult struct {
 
 // tmdbMovieDetail TMDB电影详情
 type tmdbMovieDetail struct {
-	ID          int     `json:"id"`
-	Title       string  `json:"title"`
-	Overview    string  `json:"overview"`
-	PosterPath  string  `json:"poster_path"`
-	ReleaseDate string  `json:"release_date"`
-	VoteAverage float32 `json:"vote_average"`
-	Genres      []struct {
+	ID           int     `json:"id"`
+	Title        string  `json:"title"`
+	Overview     string  `json:"overview"`
+	PosterPath   string  `json:"poster_path"`
+	BackdropPath string  `json:"backdrop_path"`
+	ReleaseDate  string  `json:"release_date"`
+	VoteAverage  float32 `json:"vote_average"`
+	Genres       []struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	} `json:"genres"`
@@ -804,6 +807,7 @@ type tmdbHit = struct {
 	Name         string  `json:"name"`
 	Overview     string  `json:"overview"`
 	PosterPath   string  `json:"poster_path"`
+	BackdropPath string  `json:"backdrop_path"`
 	ReleaseDate  string  `json:"release_date"`
 	FirstAirDate string  `json:"first_air_date"`
 	VoteAverage  float32 `json:"vote_average"`
@@ -1411,6 +1415,15 @@ func (s *TMDBScraper) ScrapeVideo(item *model.MediaItem) error {
 
 	if item.Cover == "" && detail.PosterPath != "" {
 		item.Cover = tmdbImageBase + detail.PosterPath
+	}
+	if item.Cover != "" && item.Backdrop == "" {
+		backdropPath := detail.BackdropPath
+		if backdropPath == "" {
+			backdropPath = first.BackdropPath
+		}
+		if backdropPath != "" {
+			item.Backdrop = tmdbBackdropBase + backdropPath
+		}
 	}
 
 	// 类型

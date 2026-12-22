@@ -594,9 +594,12 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 		ProviderIds:     map[string]string{},
 		LocationType:    "FileSystem",
 	}
-	if tag := embyImageTag(it); tag != "" {
-		e.ImageTags["Primary"] = tag
+	if e.RunTimeTicks == 0 {
+		if info, ok := parseEmbyMediaInfo(it.MediaInfo); ok && info.Duration > 0 {
+			e.RunTimeTicks = embyDurationTicks(info.Duration)
+		}
 	}
+	setEmbyItemImageTags(e, it)
 	if it.ExternalID != "" {
 		e.ProviderIds["Tmdb"] = it.ExternalID
 	}
@@ -621,9 +624,7 @@ func (l *embyLibrary) seriesItem(s *embySeries) *embyItem {
 		ProviderIds:    map[string]string{},
 		UserData:       &embyUserData{},
 	}
-	if tag := embyImageTag(&s.Items[0]); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, &s.Items[0])
 	if s.Items[0].ExternalID != "" {
 		e.ProviderIds["Tmdb"] = s.Items[0].ExternalID
 	}
@@ -692,8 +693,10 @@ func (l *embyLibrary) seasonItem(s *embySeries, season int) *embyItem {
 		UserData:     &embyUserData{UnplayedItemCount: unplayed},
 	}
 	if len(s.Items) > 0 {
-		if tag := embyImageTag(&s.Items[0]); tag != "" {
-			e.ImageTags["Primary"] = tag
+		setEmbyItemImageTags(e, &s.Items[0])
+		if tag := embyBackdropTag(&s.Items[0]); tag != "" {
+			e.ParentBackdropItemId = e.SeriesId
+			e.ParentBackdropImageTags = []string{tag}
 		}
 	}
 	return e
@@ -735,8 +738,16 @@ func (l *embyLibrary) episodeItem(ep *embyEpisode) *embyItem {
 		ProviderIds:       map[string]string{},
 		LocationType:      "FileSystem",
 	}
-	if tag := embyImageTag(ep.Item); tag != "" {
-		e.ImageTags["Primary"] = tag
+	// 条目未记录时长时，从逐集 media_info 的 duration 填充
+	if e.RunTimeTicks == 0 {
+		if info, ok := parseEmbyMediaInfo(episodeMediaInfo(ep.Item, &ep.Episode)); ok && info.Duration > 0 {
+			e.RunTimeTicks = embyDurationTicks(info.Duration)
+		}
+	}
+	setEmbyItemImageTags(e, ep.Item)
+	if tag := embyBackdropTag(ep.Item); tag != "" {
+		e.ParentBackdropItemId = e.SeriesId
+		e.ParentBackdropImageTags = []string{tag}
 	}
 	return e
 }
@@ -759,9 +770,7 @@ func (l *embyLibrary) albumItem(al *embyAlbum) *embyItem {
 		ImageTags:      map[string]string{},
 		UserData:       &embyUserData{},
 	}
-	if tag := embyImageTag(&al.Items[0]); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, &al.Items[0])
 	return e
 }
 
@@ -803,9 +812,7 @@ func (l *embyLibrary) songItem(it *model.MediaItem) *embyItem {
 		ProviderIds:     map[string]string{},
 		LocationType:    "FileSystem",
 	}
-	if tag := embyImageTag(it); tag != "" {
-		e.ImageTags["Primary"] = tag
-	}
+	setEmbyItemImageTags(e, it)
 	return e
 }
 
@@ -1365,6 +1372,13 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 		embyNotFound(c)
 		return
 	}
+	// 可播放条目（电影/单集）在详情里带上媒体源：部分客户端（如 Yamby）
+	// 只看 item.MediaSources 是否非空来决定是否显示播放按钮，
+	// 不带的话详情页没有播放入口（PlaybackInfo 本身是正常的）。
+	if target, ok := lib.playTarget(id); ok {
+		item.MediaSources = []embyMediaSource{buildEmbyMediaSource(c, id, target, false)}
+		item.MediaSourceCount = 1
+	}
 	// 有歌词的歌曲在详情里也带上媒体源：客户端歌词面板读取
 	// item.MediaSources[0].DefaultSubtitleStreamIndex 来定位歌词轨
 	if item.Type == "Audio" {
@@ -1439,9 +1453,7 @@ func (l *embyLibrary) resolveItem(id string) (*embyItem, bool) {
 				ImageTags: map[string]string{}, UserData: &embyUserData{},
 				LocationType: "FileSystem",
 			}
-			if tag := embyImageTag(&l.music[i]); tag != "" {
-				e.ImageTags["Primary"] = tag
-			}
+			setEmbyItemImageTags(e, &l.music[i])
 			return e, true
 		}
 	case strings.HasPrefix(id, "lib-") || id == "root":
@@ -1546,13 +1558,15 @@ func embyLatest(c *gin.Context, lib *embyLibrary) {
 }
 
 func embyResume(c *gin.Context, lib *embyLibrary) {
+	// Emby 官方 Resume 返回 QueryResult 对象，不是数组（Latest 才是数组）
+	empty := gin.H{"Items": []*embyItem{}, "TotalRecordCount": 0, "StartIndex": 0}
 	if lib.user == nil {
-		c.JSON(200, []*embyItem{})
+		c.JSON(200, empty)
 		return
 	}
 	rows, err := db.ListMediaResume(lib.user.ID, 100)
 	if err != nil {
-		c.JSON(200, []*embyItem{})
+		c.JSON(200, empty)
 		return
 	}
 	var items []*embyItem
@@ -1569,7 +1583,10 @@ func embyResume(c *gin.Context, lib *embyLibrary) {
 			items = append(items, it)
 		}
 	}
-	c.JSON(200, items)
+	if items == nil {
+		items = []*embyItem{}
+	}
+	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
 }
 
 func embyItemCounts(c *gin.Context, user *model.User) {
@@ -1719,9 +1736,7 @@ func embyArtists(c *gin.Context, user *model.User, albumOnly bool) {
 			ImageTags: map[string]string{}, UserData: &embyUserData{},
 			LocationType: "FileSystem",
 		}
-		if tag := embyImageTag(it); tag != "" {
-			e.ImageTags["Primary"] = tag
-		}
+		setEmbyItemImageTags(e, it)
 		items = append(items, e)
 	}
 	start, limit := embyPaging(c)

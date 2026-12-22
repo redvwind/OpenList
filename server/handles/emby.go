@@ -55,37 +55,37 @@ type embyUserData struct {
 // 客户端按 SupportsDirectPlay -> SupportsDirectStream -> TranscodingUrl 的顺序判定播放方式，
 // 同时读取 MediaStreams（视频/音频轨）和 RequiresOpening 等字段，缺失会被判定为"不可播放"。
 type embyMediaSource struct {
-	Protocol                string
-	Id                      string
-	Path                    string `json:",omitempty"`
-	Type                    string
-	Container               string `json:",omitempty"`
-	Name                    string `json:",omitempty"`
-	Size                    int64  `json:",omitempty"`
-	IsRemote                bool
-	ETag                    string `json:",omitempty"`
-	RunTimeTicks            int64  `json:",omitempty"`
-	ReadAtNativeFramerate   bool
-	IgnoreDts               bool
-	IgnoreIndex             bool
-	GenPtsInput             bool
-	SupportsTranscoding     bool
-	SupportsDirectStream    bool
-	SupportsDirectPlay      bool
-	IsInfiniteStream        bool
-	RequiresOpening         bool
-	RequiresClosing         bool
-	RequiresLooping         bool
-	SupportsProbing         bool
-	VideoType               string `json:",omitempty"`
-	MediaStreams            []embyMediaStream
-	MediaAttachments        []any
-	Formats                 []string
-	Bitrate                 int `json:",omitempty"`
-	RequiredHttpHeaders     map[string]string
+	Protocol                   string
+	Id                         string
+	Path                       string `json:",omitempty"`
+	Type                       string
+	Container                  string `json:",omitempty"`
+	Name                       string `json:",omitempty"`
+	Size                       int64  `json:",omitempty"`
+	IsRemote                   bool
+	ETag                       string `json:",omitempty"`
+	RunTimeTicks               int64  `json:",omitempty"`
+	ReadAtNativeFramerate      bool
+	IgnoreDts                  bool
+	IgnoreIndex                bool
+	GenPtsInput                bool
+	SupportsTranscoding        bool
+	SupportsDirectStream       bool
+	SupportsDirectPlay         bool
+	IsInfiniteStream           bool
+	RequiresOpening            bool
+	RequiresClosing            bool
+	RequiresLooping            bool
+	SupportsProbing            bool
+	VideoType                  string `json:",omitempty"`
+	MediaStreams               []embyMediaStream
+	MediaAttachments           []any
+	Formats                    []string
+	Bitrate                    int `json:",omitempty"`
+	RequiredHttpHeaders        map[string]string
 	DirectStreamUrl            string `json:",omitempty"`
 	AddApiKeyToDirectStreamUrl bool
-	DefaultAudioStreamIndex    int  `json:",omitempty"`
+	DefaultAudioStreamIndex    int `json:",omitempty"`
 	// DefaultSubtitleStreamIndex 指向歌词字幕轨：客户端歌词面板只认
 	// Type=="Subtitle" 且 Index 等于该值的流，缺失就不请求歌词
 	DefaultSubtitleStreamIndex *int   `json:",omitempty"`
@@ -106,6 +106,8 @@ type embyMediaStream struct {
 	Channels               int    `json:",omitempty"`
 	SampleRate             int    `json:",omitempty"`
 	BitRate                int    `json:",omitempty"`
+	Width                  int    `json:",omitempty"`
+	Height                 int    `json:",omitempty"`
 	DisplayTitle           string `json:",omitempty"`
 	Language               string `json:",omitempty"`
 	DeliveryMethod         string `json:",omitempty"`
@@ -116,84 +118,84 @@ type embyMediaStream struct {
 // Id/ParentId/SeriesId/SeasonId/AlbumId 是 Guid，DateCreated/PremiereDate/EndDate 是 DateTime?。
 // 空值必须省略（omitempty），否则客户端会把 "" 当作 Guid/DateTime 解析并抛异常。
 type embyItem struct {
-	Name                         string          `json:",omitempty"`
-	ServerId                     string          `json:",omitempty"`
-	Id                           string          `json:",omitempty"`
-	DateCreated                  string          `json:",omitempty"`
-	Container                    string          `json:",omitempty"`
-	SortName                     string          `json:",omitempty"`
-	PremiereDate                 string          `json:",omitempty"`
-	Overview                     string          `json:",omitempty"`
-	ProductionYear               int             `json:",omitempty"`
-	CommunityRating              float32         `json:",omitempty"`
-	OfficialRating               string          `json:",omitempty"`
-	RunTimeTicks                 int64           `json:",omitempty"`
-	IndexNumber                  int             `json:",omitempty"`
-	ParentIndexNumber            int             `json:",omitempty"`
-	Type                         string          `json:",omitempty"`
-	MediaType                    string          `json:",omitempty"`
-	IsFolder                     bool
-	ParentId                     string          `json:",omitempty"`
-	SeriesId                     string          `json:",omitempty"`
-	SeriesName                   string          `json:",omitempty"`
-	SeasonId                     string          `json:",omitempty"`
-	SeasonName                   string          `json:",omitempty"`
-	Album                        string          `json:",omitempty"`
-	AlbumId                      string          `json:",omitempty"`
-	AlbumArtist                  string          `json:",omitempty"`
-	AlbumArtists                 []embyNameID
-	Artists                      []string
-	ArtistItems                  []embyNameID
-	Genres                       []string
-	GenreItems                   []embyNameID
-	Studios                      []embyNameID
-	People                       []any
-	MediaStreams                 []any
-	Taglines                     []string
-	ProductionLocations          []string
-	Keywords                     []string
-	RemoteTrailers               []any
-	ExternalUrls                 []any
-	LockedFields                 []string
-	Path                         string          `json:",omitempty"`
-	ImageTags                    map[string]string
-	BackdropImageTags            []string
-	ProviderIds                  map[string]string
-	UserData                     *embyUserData
-	MediaSources                 []embyMediaSource
-	ChildCount                   int             `json:",omitempty"`
-	LocationType                 string          `json:",omitempty"`
-	CollectionType               string          `json:",omitempty"`
-	ViewType                     string          `json:",omitempty"`
+	Name                string  `json:",omitempty"`
+	ServerId            string  `json:",omitempty"`
+	Id                  string  `json:",omitempty"`
+	DateCreated         string  `json:",omitempty"`
+	Container           string  `json:",omitempty"`
+	SortName            string  `json:",omitempty"`
+	PremiereDate        string  `json:",omitempty"`
+	Overview            string  `json:",omitempty"`
+	ProductionYear      int     `json:",omitempty"`
+	CommunityRating     float32 `json:",omitempty"`
+	OfficialRating      string  `json:",omitempty"`
+	RunTimeTicks        int64   `json:",omitempty"`
+	IndexNumber         int     `json:",omitempty"`
+	ParentIndexNumber   int     `json:",omitempty"`
+	Type                string  `json:",omitempty"`
+	MediaType           string  `json:",omitempty"`
+	IsFolder            bool
+	ParentId            string `json:",omitempty"`
+	SeriesId            string `json:",omitempty"`
+	SeriesName          string `json:",omitempty"`
+	SeasonId            string `json:",omitempty"`
+	SeasonName          string `json:",omitempty"`
+	Album               string `json:",omitempty"`
+	AlbumId             string `json:",omitempty"`
+	AlbumArtist         string `json:",omitempty"`
+	AlbumArtists        []embyNameID
+	Artists             []string
+	ArtistItems         []embyNameID
+	Genres              []string
+	GenreItems          []embyNameID
+	Studios             []embyNameID
+	People              []any
+	MediaStreams        []any
+	Taglines            []string
+	ProductionLocations []string
+	Keywords            []string
+	RemoteTrailers      []any
+	ExternalUrls        []any
+	LockedFields        []string
+	Path                string `json:",omitempty"`
+	ImageTags           map[string]string
+	BackdropImageTags   []string
+	ProviderIds         map[string]string
+	UserData            *embyUserData
+	MediaSources        []embyMediaSource
+	ChildCount          int    `json:",omitempty"`
+	LocationType        string `json:",omitempty"`
+	CollectionType      string `json:",omitempty"`
+	ViewType            string `json:",omitempty"`
 	// Subviews 是电影库页面的必需字段：客户端 videos.js 直接读取
 	// item.Subviews 并调用 .includes()，缺失会抛 undefined.includes 导致整页报错
-	Subviews []string `json:",omitempty"`
-	EndDate                      string          `json:",omitempty"`
-	Status                       string          `json:",omitempty"`
-	PlayAccess                   string          `json:",omitempty"`
-	Video3DFormat                string          `json:",omitempty"`
-	PreferredMetadataLanguage    string          `json:",omitempty"`
-	PreferredMetadataCountryCode string          `json:",omitempty"`
-	CleanName                    string          `json:",omitempty"`
-	PresentationUniqueKey        string          `json:",omitempty"`
-	ShortOverview                string          `json:",omitempty"`
-	HomePageUrl                  string          `json:",omitempty"`
-	SeriesPrimaryImageTag        string          `json:",omitempty"`
-	PrimaryImageTag              string          `json:",omitempty"`
-	ParentThumbItemId            string          `json:",omitempty"`
-	ParentThumbImageTag          string          `json:",omitempty"`
-	ParentPrimaryImageItemId     string          `json:",omitempty"`
-	ParentPrimaryImageTag        string          `json:",omitempty"`
-	AlbumPrimaryImageTag         string          `json:",omitempty"`
-	ParentBackdropItemId         string          `json:",omitempty"`
-	AirTime                      string          `json:",omitempty"`
-	PrimaryImageAspectRatio      float64         `json:",omitempty"`
-	CriticRating                 float64         `json:",omitempty"`
-	MediaSourceCount             int             `json:",omitempty"`
-	LocalTrailerCount            int             `json:",omitempty"`
-	RecursiveItemCount           int             `json:",omitempty"`
-	SpecialFeatureCount          int             `json:",omitempty"`
-	PartCount                    int             `json:",omitempty"`
+	Subviews                     []string `json:",omitempty"`
+	EndDate                      string   `json:",omitempty"`
+	Status                       string   `json:",omitempty"`
+	PlayAccess                   string   `json:",omitempty"`
+	Video3DFormat                string   `json:",omitempty"`
+	PreferredMetadataLanguage    string   `json:",omitempty"`
+	PreferredMetadataCountryCode string   `json:",omitempty"`
+	CleanName                    string   `json:",omitempty"`
+	PresentationUniqueKey        string   `json:",omitempty"`
+	ShortOverview                string   `json:",omitempty"`
+	HomePageUrl                  string   `json:",omitempty"`
+	SeriesPrimaryImageTag        string   `json:",omitempty"`
+	PrimaryImageTag              string   `json:",omitempty"`
+	ParentThumbItemId            string   `json:",omitempty"`
+	ParentThumbImageTag          string   `json:",omitempty"`
+	ParentPrimaryImageItemId     string   `json:",omitempty"`
+	ParentPrimaryImageTag        string   `json:",omitempty"`
+	AlbumPrimaryImageTag         string   `json:",omitempty"`
+	ParentBackdropItemId         string   `json:",omitempty"`
+	AirTime                      string   `json:",omitempty"`
+	PrimaryImageAspectRatio      float64  `json:",omitempty"`
+	CriticRating                 float64  `json:",omitempty"`
+	MediaSourceCount             int      `json:",omitempty"`
+	LocalTrailerCount            int      `json:",omitempty"`
+	RecursiveItemCount           int      `json:",omitempty"`
+	SpecialFeatureCount          int      `json:",omitempty"`
+	PartCount                    int      `json:",omitempty"`
 	IsHD                         bool
 	CanDelete                    bool
 	CanDownload                  bool
@@ -204,30 +206,30 @@ type embyItem struct {
 	TagItems                     []embyNameID
 	AirDays                      []string
 	ParentBackdropImageTags      []string
-	OriginalTitle                string          `json:",omitempty"`
-	ForcedSortName               string          `json:",omitempty"`
-	Etag                         string          `json:",omitempty"`
-	DateLastMediaAdded           string          `json:",omitempty"`
-	CustomRating                 string          `json:",omitempty"`
-	ChannelId                    string          `json:",omitempty"`
-	ChannelName                  string          `json:",omitempty"`
-	FileName                     string          `json:",omitempty"`
-	Number                       string          `json:",omitempty"`
-	SeriesStudio                 string          `json:",omitempty"`
-	AspectRatio                  string          `json:",omitempty"`
-	DisplayPreferencesId         string          `json:",omitempty"`
-	ParentLogoItemId             string          `json:",omitempty"`
-	ParentLogoImageTag           string          `json:",omitempty"`
-	IsoType                      string          `json:",omitempty"`
-	Software                     string          `json:",omitempty"`
-	CameraMake                   string          `json:",omitempty"`
-	CameraModel                  string          `json:",omitempty"`
-	Size                         int64           `json:",omitempty"`
-	Bitrate                      int             `json:",omitempty"`
-	IndexNumberEnd               int             `json:",omitempty"`
-	DisplayOrder                 string          `json:",omitempty"`
-	Width                        int             `json:",omitempty"`
-	Height                       int             `json:",omitempty"`
+	OriginalTitle                string `json:",omitempty"`
+	ForcedSortName               string `json:",omitempty"`
+	Etag                         string `json:",omitempty"`
+	DateLastMediaAdded           string `json:",omitempty"`
+	CustomRating                 string `json:",omitempty"`
+	ChannelId                    string `json:",omitempty"`
+	ChannelName                  string `json:",omitempty"`
+	FileName                     string `json:",omitempty"`
+	Number                       string `json:",omitempty"`
+	SeriesStudio                 string `json:",omitempty"`
+	AspectRatio                  string `json:",omitempty"`
+	DisplayPreferencesId         string `json:",omitempty"`
+	ParentLogoItemId             string `json:",omitempty"`
+	ParentLogoImageTag           string `json:",omitempty"`
+	IsoType                      string `json:",omitempty"`
+	Software                     string `json:",omitempty"`
+	CameraMake                   string `json:",omitempty"`
+	CameraModel                  string `json:",omitempty"`
+	Size                         int64  `json:",omitempty"`
+	Bitrate                      int    `json:",omitempty"`
+	IndexNumberEnd               int    `json:",omitempty"`
+	DisplayOrder                 string `json:",omitempty"`
+	Width                        int    `json:",omitempty"`
+	Height                       int    `json:",omitempty"`
 	Chapters                     []any
 	Tags                         []string
 }
@@ -418,6 +420,23 @@ func embyParseAuthHeader(v string) map[string]string {
 	return out
 }
 
+// embyAuthorizationValue 返回受支持的 Emby Authorization scheme 之后的内容。
+// Emby 官方客户端使用 `Emby Client="...", Token="..."`，
+// Jellyfin 及部分 Emby 客户端使用 `MediaBrowser Client="..."`，两者都需接受。
+// 只接受这两种 scheme，避免把 Bearer 等其它认证头误当设备令牌解析。
+func embyAuthorizationValue(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	for _, scheme := range []string{"Emby", "MediaBrowser"} {
+		if len(v) <= len(scheme) || !strings.EqualFold(v[:len(scheme)], scheme) {
+			continue
+		}
+		if v[len(scheme)] == ' ' || v[len(scheme)] == '\t' {
+			return v[len(scheme):], true
+		}
+	}
+	return "", false
+}
+
 func embyRequestToken(c *gin.Context) string {
 	// Emby Windows 等客户端会把 X-Emby-Token 直接放在 URL query 里，
 	// 必须与 api_key / ApiKey 一起解析，否则登录成功后每个请求仍是 401
@@ -443,12 +462,26 @@ func embyRequestToken(c *gin.Context) string {
 			return t
 		}
 	}
-	if v := c.GetHeader("Authorization"); strings.HasPrefix(strings.ToLower(v), "mediabrowser ") {
+	if v, ok := embyAuthorizationValue(c.GetHeader("Authorization")); ok {
 		if t, ok := embyParseAuthHeader(v)["token"]; ok && t != "" {
 			return t
 		}
 	}
 	return ""
+}
+
+// embyAuthInfo 返回客户端上报的设备信息。
+// 官方 Emby 客户端把 Client / Device / DeviceId / Version 放在
+// Authorization: Emby ... 里，Jellyfin 等则使用 X-Emby-Authorization，
+// 因此后者缺失时回退到前者。
+func embyAuthInfo(c *gin.Context) map[string]string {
+	if v := c.GetHeader("X-Emby-Authorization"); v != "" {
+		return embyParseAuthHeader(v)
+	}
+	if v, ok := embyAuthorizationValue(c.GetHeader("Authorization")); ok {
+		return embyParseAuthHeader(v)
+	}
+	return map[string]string{}
 }
 
 // embyAuth 解析请求身份，token 可以是设备会话令牌或媒体应用密钥
@@ -464,7 +497,7 @@ func embyAuth(c *gin.Context) (*model.User, bool) {
 			embyDatabaseBusy(c)
 			return nil, false
 		}
-		if err != nil || user.Disabled {
+		if err != nil || user.Disabled || embyAdminLoginDisabled(user) {
 			return nil, false
 		}
 		return user, true
@@ -477,10 +510,25 @@ func embyAuth(c *gin.Context) (*model.User, bool) {
 		embyDatabaseBusy(c)
 		return nil, false
 	}
-	if err != nil {
+	if err != nil || embyAdminLoginDisabled(user) {
 		return nil, false
 	}
 	return user, true
+}
+
+// embyHidePublicUsers 是否隐藏 /Users/Public 的用户列表
+func embyHidePublicUsers() bool {
+	return setting.GetBool(conf.MediaEmbyHidePublicUsers)
+}
+
+// embyDisableAdminLogin 是否禁止 admin 账号通过 Emby 认证
+func embyDisableAdminLogin() bool {
+	return setting.GetBool(conf.MediaEmbyDisableAdminLogin)
+}
+
+// embyAdminLoginDisabled 判断该用户是否因安全设置而不能通过 Emby 认证
+func embyAdminLoginDisabled(user *model.User) bool {
+	return user != nil && user.IsAdmin() && embyDisableAdminLogin()
 }
 
 func embyDatabaseBusy(c *gin.Context) {
@@ -560,36 +608,36 @@ func embyUserDtoOf(u *model.User) *embyUserDto {
 	// 缺失即判定为禁止播放，并弹出 "Playback of this content is currently restricted"。
 	// 这里按 Emby 的 UserPolicy 结构给全默认值，避免任何字段被读成 undefined。
 	policy := map[string]any{
-		"IsAdministrator":                u.IsAdmin(),
-		"IsDisabled":                     u.Disabled,
-		"IsHidden":                       false,
-		"EnableMediaPlayback":            true,
-		"EnableAudioPlaybackTranscoding": true,
-		"EnableVideoPlaybackTranscoding": true,
-		"EnablePlaybackRemuxing":         true,
-		"EnableContentDownloading":       true,
-		"EnableSyncTranscoding":          true,
-		"EnableSubtitleDownloading":      true,
-		"EnableSubtitleManagement":       true,
+		"IsAdministrator":                 u.IsAdmin(),
+		"IsDisabled":                      u.Disabled,
+		"IsHidden":                        false,
+		"EnableMediaPlayback":             true,
+		"EnableAudioPlaybackTranscoding":  true,
+		"EnableVideoPlaybackTranscoding":  true,
+		"EnablePlaybackRemuxing":          true,
+		"EnableContentDownloading":        true,
+		"EnableSyncTranscoding":           true,
+		"EnableSubtitleDownloading":       true,
+		"EnableSubtitleManagement":        true,
 		"EnableRemoteControlOfOtherUsers": false,
-		"EnableSharedDeviceControl":      true,
-		"EnableRemoteAccess":             true,
-		"EnableLiveTvManagement":         false,
-		"EnableLiveTvAccess":             false,
-		"EnableAllChannels":              true,
-		"EnableAllFolders":               true,
-		"EnableAllDevices":               true,
-		"ForceRemoteSourceTranscoding":   false,
-		"EnabledFolders":                 []string{},
-		"EnabledChannels":                []string{},
-		"EnabledDevices":                 []string{},
-		"BlockedChannels":                []string{},
-		"BlockedMediaFolders":            []string{},
-		"BlockedTags":                    []string{},
-		"AllowedTags":                    []string{},
-		"MaxParentalRating":              nil,
-		"AuthenticationProviderId":       "Default",
-		"PasswordResetProviderId":        "Default",
+		"EnableSharedDeviceControl":       true,
+		"EnableRemoteAccess":              true,
+		"EnableLiveTvManagement":          false,
+		"EnableLiveTvAccess":              false,
+		"EnableAllChannels":               true,
+		"EnableAllFolders":                true,
+		"EnableAllDevices":                true,
+		"ForceRemoteSourceTranscoding":    false,
+		"EnabledFolders":                  []string{},
+		"EnabledChannels":                 []string{},
+		"EnabledDevices":                  []string{},
+		"BlockedChannels":                 []string{},
+		"BlockedMediaFolders":             []string{},
+		"BlockedTags":                     []string{},
+		"AllowedTags":                     []string{},
+		"MaxParentalRating":               nil,
+		"AuthenticationProviderId":        "Default",
+		"PasswordResetProviderId":         "Default",
 	}
 	return &embyUserDto{
 		Name:                  u.Username,
@@ -843,6 +891,10 @@ func EmbyAPI(c *gin.Context) {
 	case len(lower) >= 2 && lower[0] == "items":
 		embyItemsScoped(c, user, segs, lower, method)
 	// 播放流
+	case len(lower) >= 4 && (lower[0] == "videos" || lower[0] == "audio") &&
+		(lower[2] == "subtitles" || (len(lower) >= 5 && lower[3] == "subtitles")):
+		// 外挂字幕直链：/Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}
+		embySubtitleStream(c, user, segs[1])
 	case len(lower) >= 3 && (lower[0] == "videos" || lower[0] == "audio") &&
 		(lower[2] == "stream" || strings.HasPrefix(lower[2], "stream.") || lower[2] == "universal"):
 		embyStream(c, user, segs[1], lower[0] == "audio")
@@ -954,34 +1006,34 @@ func embyPublicSystemInfo(c *gin.Context) {
 func embySystemInfo(c *gin.Context) {
 	api := common.GetApiUrl(c.Request.Context())
 	c.JSON(200, gin.H{
-		"ServerName":               setting.GetStr(conf.SiteTitle, "OpenList"),
-		"Version":                  embyVersion(),
-		"Id":                       embyServerID(),
-		"OperatingSystem":          "Linux",
+		"ServerName":                 setting.GetStr(conf.SiteTitle, "OpenList"),
+		"Version":                    embyVersion(),
+		"Id":                         embyServerID(),
+		"OperatingSystem":            "Linux",
 		"OperatingSystemDisplayName": "Linux",
-		"LocalAddress":             api,
-		"WebPath":                  "",
-		"StartupWizardCompleted":   true,
-		"HasPendingRestart":        false,
-		"IsShuttingDown":           false,
-		"SupportsLibraryMonitor":   false,
-		"CanSelfRestart":           false,
-		"CanLaunchWebBrowser":      false,
-		"SupportsHttps":            false,
-		"HasUpdateAvailable":       false,
-		"EncoderLocation":          "System",
-		"SystemArchitecture":       "X64",
-		"SystemUpdateLevel":        "Release",
+		"LocalAddress":               api,
+		"WebPath":                    "",
+		"StartupWizardCompleted":     true,
+		"HasPendingRestart":          false,
+		"IsShuttingDown":             false,
+		"SupportsLibraryMonitor":     false,
+		"CanSelfRestart":             false,
+		"CanLaunchWebBrowser":        false,
+		"SupportsHttps":              false,
+		"HasUpdateAvailable":         false,
+		"EncoderLocation":            "System",
+		"SystemArchitecture":         "X64",
+		"SystemUpdateLevel":          "Release",
 		// 不返回真实监听端口：这个端点匿名可访问，客户端本来就是从已知端口连进来的，
 		// 回了真实端口只是白给一份端口探测信息。
 		"HttpServerPortNumber": 0,
 		"HttpsPortNumber":      0,
-		"ProgramDataPath":          "",
-		"ItemsByNamePath":          "",
-		"CachePath":                "",
-		"LogPath":                  "",
-		"InternalMetadataPath":     "",
-		"TranscodingTempPath":      "",
+		"ProgramDataPath":      "",
+		"ItemsByNamePath":      "",
+		"CachePath":            "",
+		"LogPath":              "",
+		"InternalMetadataPath": "",
+		"TranscodingTempPath":  "",
 	})
 }
 
@@ -1044,7 +1096,7 @@ func embyAuthenticateByName(c *gin.Context) {
 		embyRespondAuthLookupError(c, err, username)
 		return
 	}
-	if user.Disabled || user.IsGuest() {
+	if user.Disabled || user.IsGuest() || embyAdminLoginDisabled(user) {
 		mediaAuthFailedFor(c, username)
 		embyUnauthorized(c)
 		return
@@ -1068,7 +1120,7 @@ func embyAuthenticateByID(c *gin.Context, idStr string) {
 		embyRespondAuthLookupError(c, err, "")
 		return
 	}
-	if user.Disabled || user.IsGuest() {
+	if user.Disabled || user.IsGuest() || embyAdminLoginDisabled(user) {
 		mediaAuthFailed(c)
 		embyUnauthorized(c)
 		return
@@ -1115,7 +1167,7 @@ func embyCompleteAuth(c *gin.Context, user *model.User, pw string) {
 		return
 	}
 	mediaAuthSucceededFor(c, user.Username)
-	authHeader := embyParseAuthHeader(c.GetHeader("X-Emby-Authorization"))
+	authHeader := embyAuthInfo(c)
 	token, err := media.NewDeviceToken()
 	if err != nil {
 		c.JSON(500, gin.H{"Error": err.Error()})
@@ -1146,6 +1198,10 @@ func embyCompleteAuth(c *gin.Context, user *model.User, pw string) {
 // 之前这里只给 5 个标量字段，而登录接口给的是完整结构，两边不一致。
 func embyPublicUsers(c *gin.Context) {
 	out := make([]*embyUserDto, 0)
+	if embyHidePublicUsers() {
+		c.JSON(200, out)
+		return
+	}
 	users, _, err := op.GetUsers(1, -1)
 	if err == nil {
 		for i := range users {
@@ -1320,4 +1376,28 @@ func embyImageTag(item *model.MediaItem) string {
 		return ""
 	}
 	return embyHash(item.Cover + item.UpdatedAt.String())
+}
+
+// embyBackdropTag 返回背景图 tag：优先 Backdrop，未刮削到背景图时回退封面，
+// 保证客户端在重新刮削前也能拿到 BackdropImageTags。
+func embyBackdropTag(item *model.MediaItem) string {
+	src := strings.TrimSpace(item.Backdrop)
+	if src == "" {
+		src = strings.TrimSpace(item.Cover)
+	}
+	if src == "" {
+		return ""
+	}
+	return embyHash(src + item.UpdatedAt.String())
+}
+
+// setEmbyItemImageTags 统一设置条目图片 tag：有封面时设置 Primary，有背景图
+// （或封面回退）时设置 BackdropImageTags。
+func setEmbyItemImageTags(e *embyItem, item *model.MediaItem) {
+	if tag := embyImageTag(item); tag != "" {
+		e.ImageTags["Primary"] = tag
+	}
+	if tag := embyBackdropTag(item); tag != "" {
+		e.BackdropImageTags = []string{tag}
+	}
 }

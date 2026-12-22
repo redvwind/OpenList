@@ -63,9 +63,12 @@ type MediaItem struct {
 	Hidden   bool   `gorm:"default:false"           json:"hidden"`
 
 	// 刮削/编辑信息
-	ScrapedName string  `json:"scraped_name"`
-	Description string  `gorm:"type:text"               json:"description"`
-	Cover       string  `json:"cover"`                                  // 封面URL或本地路径
+	ScrapedName string `json:"scraped_name"`
+	Description string `gorm:"type:text"               json:"description"`
+	Cover       string `json:"cover"`    // 封面URL或本地路径
+	Backdrop    string `json:"backdrop"` // 背景图URL或本地路径
+	// MediaInfo 媒体技术信息 JSON（容器/大小/时长/码率/轨道）
+	MediaInfo   string  `gorm:"type:text"               json:"media_info"`
 	ReleaseDate string  `json:"release_date"`                           // 发布时间，格式 YYYY-MM-DD
 	Rating      float32 `json:"rating"`                                 // 评分 0-10
 	Genre       string  `json:"genre"`                                  // 类型，逗号分隔，如 "动作,科幻"
@@ -126,6 +129,9 @@ type EpisodeInfo struct {
 	// 扫描时会从「第一季 / Season 1 / S01」这类子目录名解析出来，
 	// 一部剧的多个季合并成一条记录后，靠它才能在播放器 / Emby 里按季分开。
 	Season int `json:"season,omitempty"`
+	// MediaInfo 单集媒体技术信息 JSON（格式同 MediaItem.MediaInfo）；
+	// omitempty 保证旧数据 / 未探测的集不会多出该字段。
+	MediaInfo string `json:"media_info,omitempty"`
 }
 
 // MediaScanProgress 扫描进度（内存中维护，不持久化）
