@@ -282,6 +282,8 @@ type UpdateMediaItemReq struct {
 	ScrapedName *string  `json:"scraped_name"`
 	Description *string  `json:"description"`
 	Cover       *string  `json:"cover"`
+	Backdrop    *string  `json:"backdrop"`
+	MediaInfo   *string  `json:"media_info"` // 媒体技术信息 JSON（容器/大小/时长/码率/轨道）
 	ReleaseDate *string  `json:"release_date"`
 	Rating      *float32 `json:"rating"`
 	Genre       *string  `json:"genre"`
@@ -295,7 +297,7 @@ type UpdateMediaItemReq struct {
 	Hidden      *bool    `json:"hidden"`
 
 	// 合集 / 视频 / 音乐的扩展可编辑项
-	Episodes    *string `json:"episodes"`     // 选集 JSON：[{file_name,index,title,season}]
+	Episodes    *string `json:"episodes"`     // 选集 JSON：[{file_name,index,title,season,media_info}]
 	VideoType   *string `json:"video_type"`   // movie / tv / 空
 	Season      *int    `json:"season"`       // 季
 	Episode     *int    `json:"episode"`      // 集
@@ -307,6 +309,13 @@ type UpdateMediaItemReq struct {
 // maxCoverFieldLen 封面字段上限：data URL 会把 base64 直接塞进数据库，
 // 不设上限时一个超大内嵌图就能把行撑到几十 MB。
 const maxCoverFieldLen = 12 << 20
+
+// maxMediaInfoLen media_info 字段上限，技术信息 JSON 正常只有几 KB。
+const maxMediaInfoLen = 64 << 10
+
+// maxEpisodesFieldLen 选集字段上限：446 集量级单条目最多几十集，
+// 每集 media_info 约 0.5-2KB，2MB 足够且避免整行过大。
+const maxEpisodesFieldLen = 2 << 20
 
 // validateJSONArray 校验字段是否为合法 JSON 数组（空串允许）
 func validateJSONArray(name, raw string) error {
@@ -342,6 +351,10 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 		}
 	}
 	if req.Episodes != nil {
+		if len(*req.Episodes) > maxEpisodesFieldLen {
+			common.ErrorStrResp(c, "选集数据过大（上限 2MB）", 400)
+			return
+		}
 		raw := strings.TrimSpace(*req.Episodes)
 		if raw != "" {
 			var eps []model.EpisodeInfo
@@ -369,6 +382,14 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 		common.ErrorStrResp(c, "封面数据过大（上限 12MB）", 400)
 		return
 	}
+	if req.Backdrop != nil && len(*req.Backdrop) > maxCoverFieldLen {
+		common.ErrorStrResp(c, "背景图数据过大（上限 12MB）", 400)
+		return
+	}
+	if req.MediaInfo != nil && len(*req.MediaInfo) > maxMediaInfoLen {
+		common.ErrorStrResp(c, "媒体信息数据过大（上限 64KB）", 400)
+		return
+	}
 
 	item, err := db.GetMediaItemByID(req.ID)
 	if err != nil {
@@ -386,6 +407,8 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 	setStr(&item.ScrapedName, req.ScrapedName)
 	setStr(&item.Description, req.Description)
 	setStr(&item.Cover, req.Cover)
+	setStr(&item.Backdrop, req.Backdrop)
+	setStr(&item.MediaInfo, req.MediaInfo)
 	setStr(&item.ReleaseDate, req.ReleaseDate)
 	setStr(&item.Genre, req.Genre)
 	setStr(&item.Authors, req.Authors)

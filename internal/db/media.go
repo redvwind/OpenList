@@ -246,7 +246,55 @@ func CreateOrUpdateMediaItem(item *model.MediaItem) error {
 	}
 	// 扫描不覆盖用户手动隐藏的状态
 	item.Hidden = existing.Hidden
+	// 扫描不会产生 media_info，重新扫描时保留已保存的技术信息
+	if item.MediaInfo == "" {
+		item.MediaInfo = existing.MediaInfo
+	}
+	// 逐集 media_info 同样来自探测而不是扫描：按 file_name 匹配新旧选集，
+	// 把旧集的 MediaInfo 复制到新集，新集已自带则不覆盖。
+	if item.Episodes != "" && existing.Episodes != "" && item.Episodes != existing.Episodes {
+		item.Episodes = preserveEpisodeMediaInfo(item.Episodes, existing.Episodes)
+	}
 	return db.Unscoped().Save(item).Error
+}
+
+// preserveEpisodeMediaInfo 按 file_name 把旧选集的 media_info 复制到新选集，
+// 新选集已有的 media_info 优先保留。解析失败或无需变更时返回原新选集字符串。
+func preserveEpisodeMediaInfo(newRaw, oldRaw string) string {
+	var newEps, oldEps []model.EpisodeInfo
+	if err := json.Unmarshal([]byte(newRaw), &newEps); err != nil {
+		return newRaw
+	}
+	if err := json.Unmarshal([]byte(oldRaw), &oldEps); err != nil {
+		return newRaw
+	}
+	oldInfo := make(map[string]string, len(oldEps))
+	for _, ep := range oldEps {
+		if ep.FileName != "" && ep.MediaInfo != "" {
+			oldInfo[ep.FileName] = ep.MediaInfo
+		}
+	}
+	if len(oldInfo) == 0 {
+		return newRaw
+	}
+	changed := false
+	for i := range newEps {
+		if newEps[i].MediaInfo != "" {
+			continue
+		}
+		if info, ok := oldInfo[newEps[i].FileName]; ok {
+			newEps[i].MediaInfo = info
+			changed = true
+		}
+	}
+	if !changed {
+		return newRaw
+	}
+	b, err := json.Marshal(newEps)
+	if err != nil {
+		return newRaw
+	}
+	return string(b)
 }
 
 // UpdateMediaItem 更新媒体条目
@@ -483,7 +531,7 @@ func listAccessibleAlbums(tx *gorm.DB, q MediaItemQuery) ([]AlbumInfo, int64, er
 
 func listAccessibleArtists(tx *gorm.DB, q MediaItemQuery) ([]ArtistInfo, int64, error) {
 	type artistAggregate struct {
-		info ArtistInfo
+		info   ArtistInfo
 		albums map[string]struct{}
 	}
 	groups := make(map[string]*artistAggregate)

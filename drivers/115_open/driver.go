@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	sdk "github.com/OpenListTeam/115-sdk-go"
@@ -30,6 +31,71 @@ type Open115 struct {
 	client     *sdk.Client
 	limiter    *rate.Limiter
 	parentPath string
+	// linkCache 缓存 DownURL 结果，key 为 pickcode + "\x00" + User-Agent。
+	// 播放器会在短时间对同一文件重复请求直链，缓存可避免每次都触发
+	// 限速等待和 1.2–2s 的 DownURL 请求。
+	linkCache sync.Map
+}
+
+const linkCacheTTL = 25 * time.Minute
+
+type cachedLinkEntry struct {
+	link      *model.Link
+	expiresAt time.Time
+}
+
+func linkCacheKey(pc, ua string) string {
+	return pc + "\x00" + ua
+}
+
+func cloneLink(link *model.Link) *model.Link {
+	if link == nil {
+		return nil
+	}
+	// 逐字段复制，避免整体拷贝值里的 SyncClosers（含 atomic）触发 copylocks。
+	cp := &model.Link{
+		URL:              link.URL,
+		Concurrency:      link.Concurrency,
+		PartSize:         link.PartSize,
+		ContentLength:    link.ContentLength,
+		RequireReference: link.RequireReference,
+	}
+	if link.Header != nil {
+		cp.Header = link.Header.Clone()
+	}
+	if link.Expiration != nil {
+		ttl := *link.Expiration
+		cp.Expiration = &ttl
+	}
+	return cp
+}
+
+// getCachedLink 取出未过期的缓存直链；过期项在访问时惰性删除。
+func (d *Open115) getCachedLink(pc, ua string) (*model.Link, bool) {
+	v, ok := d.linkCache.Load(linkCacheKey(pc, ua))
+	if !ok {
+		return nil, false
+	}
+	entry, ok := v.(*cachedLinkEntry)
+	if !ok || entry == nil || entry.link == nil || !time.Now().Before(entry.expiresAt) {
+		d.linkCache.Delete(linkCacheKey(pc, ua))
+		return nil, false
+	}
+	cp := cloneLink(entry.link)
+	// Expiration 用剩余 TTL，避免上层缓存把直链续命到超过 115 链接有效期
+	remain := time.Until(entry.expiresAt)
+	cp.Expiration = &remain
+	return cp, true
+}
+
+func (d *Open115) setCachedLink(pc, ua string, link *model.Link) {
+	if link == nil {
+		return
+	}
+	d.linkCache.Store(linkCacheKey(pc, ua), &cachedLinkEntry{
+		link:      cloneLink(link),
+		expiresAt: time.Now().Add(linkCacheTTL),
+	})
 }
 
 func (d *Open115) Config() driver.Config {
@@ -161,9 +227,6 @@ func (d *Open115) List(ctx context.Context, dir model.Obj, args model.ListArgs) 
 }
 
 func (d *Open115) Link(ctx context.Context, file model.Obj, args model.LinkArgs) (*model.Link, error) {
-	if err := d.WaitLimit(ctx); err != nil {
-		return nil, err
-	}
 	var ua string
 	if args.Header != nil {
 		ua = args.Header.Get("User-Agent")
@@ -176,6 +239,12 @@ func (d *Open115) Link(ctx context.Context, file model.Obj, args model.LinkArgs)
 		return nil, fmt.Errorf("can't convert obj")
 	}
 	pc := obj.Pc
+	if cached, ok := d.getCachedLink(pc, ua); ok {
+		return cached, nil
+	}
+	if err := d.WaitLimit(ctx); err != nil {
+		return nil, err
+	}
 	resp, err := d.client.DownURL(ctx, pc, ua)
 	if err != nil {
 		return nil, err
@@ -184,12 +253,17 @@ func (d *Open115) Link(ctx context.Context, file model.Obj, args model.LinkArgs)
 	if !ok {
 		return nil, fmt.Errorf("can't get link")
 	}
-	return &model.Link{
+	ttl := linkCacheTTL
+	link := &model.Link{
 		URL: u.URL.URL,
 		Header: http.Header{
 			"User-Agent": []string{ua},
 		},
-	}, nil
+		// 让上层 op.Link 缓存按 TTL 命中，避免每次都重新列目录取 obj
+		Expiration: &ttl,
+	}
+	d.setCachedLink(pc, ua, link)
+	return link, nil
 }
 
 func (d *Open115) Get(ctx context.Context, path string) (model.Obj, error) {

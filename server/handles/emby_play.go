@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,11 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/media"
 	"github.com/OpenListTeam/OpenList/v4/internal/media/imgmime"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 )
@@ -30,8 +34,20 @@ type embyPlayTarget struct {
 	Size      int64
 	Name      string
 	Duration  int
+	MediaInfo string // 持久化的技术信息 JSON（单集优先，无则回落到条目级）
 	ItemID    uint
 	EpisodeNo int
+}
+
+// episodeMediaInfo 取单集 media_info：集上已探测的优先，单文件剧集回落到条目级。
+func episodeMediaInfo(item *model.MediaItem, ep *model.EpisodeInfo) string {
+	if ep != nil && ep.MediaInfo != "" {
+		return ep.MediaInfo
+	}
+	if item != nil {
+		return item.MediaInfo
+	}
+	return ""
 }
 
 func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
@@ -45,9 +61,22 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		for i := range l.videos {
 			if l.videos[i].ID == uint(n) {
 				it := &l.videos[i]
+				rawPath, name := MediaItemFilePath(it), it.FileName
+				mediaInfo := it.MediaInfo
+				// 文件夹型电影条目：FileName 是文件夹名，真正的视频文件在
+				// episodes[0]，直接拿文件夹路径去取直链会 500
+				if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
+					rawPath = MediaEpisodeFilePath(it, &eps[0])
+					name = eps[0].FileName
+					// 文件夹型电影若在首集上已有 media_info，优先使用集的
+					if eps[0].MediaInfo != "" {
+						mediaInfo = eps[0].MediaInfo
+					}
+				}
 				return &embyPlayTarget{
-					Item: it, RawPath: MediaItemFilePath(it), Container: embyExt(it.FileName),
-					Size: it.FileSize, Name: it.FileName, Duration: it.Duration, ItemID: it.ID,
+					Item: it, RawPath: rawPath, Container: embyExt(name),
+					Size: it.FileSize, Name: name, Duration: it.Duration,
+					MediaInfo: mediaInfo, ItemID: it.ID,
 				}, true
 			}
 		}
@@ -58,7 +87,8 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		}
 		return &embyPlayTarget{
 			Item: it, RawPath: MediaItemFilePath(it), Container: embyExt(it.FileName),
-			Size: it.FileSize, Name: it.FileName, Duration: it.Duration, ItemID: it.ID,
+			Size: it.FileSize, Name: it.FileName, Duration: it.Duration,
+			MediaInfo: it.MediaInfo, ItemID: it.ID,
 		}, true
 	case strings.HasPrefix(id, "ep-"):
 		ep := l.findEpisode(id)
@@ -72,7 +102,8 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		return &embyPlayTarget{
 			Item: ep.Item, Episode: &ep.Episode, RawPath: raw, Container: embyExt(raw),
 			Size: ep.Item.FileSize, Name: ep.Episode.FileName, Duration: ep.Item.Duration,
-			ItemID: ep.Item.ID, EpisodeNo: ep.Index,
+			MediaInfo: episodeMediaInfo(ep.Item, &ep.Episode),
+			ItemID:    ep.Item.ID, EpisodeNo: ep.Index,
 		}, true
 	}
 	return nil, false
@@ -85,6 +116,16 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		embyNotFound(c)
 		return
 	}
+	source := buildEmbyMediaSource(c, id, target, true)
+	c.JSON(200, gin.H{
+		"MediaSources":  []embyMediaSource{source},
+		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),
+	})
+}
+
+// buildEmbyMediaSource 构造直连媒体源。discoverSubs 为 true 时额外探测
+// 外挂字幕（会列目录）；条目详情只需让客户端判定可播放，传 false 避免额外请求。
+func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, discoverSubs bool) embyMediaSource {
 	api := common_ApiBase(c)
 	isAudio := target.Item.MediaType == model.MediaTypeMusic
 	kind, streamType := "Videos", "Video"
@@ -100,8 +141,13 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		q.Set("api_key", tok)
 	}
 	streamURL := fmt.Sprintf("%s/@emby/%s/%s/stream.%s?%s", api, kind, id, target.Container, q.Encode())
+	// DirectStreamUrl 必须是相对路径：标准 Emby 返回相对地址，客户端会
+	// 自行拼上服务器基址。填绝对 URL 会被部分客户端（如 Yamby）再拼一遍
+	// 基址，变成 /@emby/embyhttps://... 的畸形路径导致 404 无法播放。
+	directURL := fmt.Sprintf("/%s/%s/stream.%s?%s", kind, id, target.Container, q.Encode())
 	if target.Container == "" {
 		streamURL = fmt.Sprintf("%s/@emby/%s/%s/stream?%s", api, kind, id, q.Encode())
+		directURL = fmt.Sprintf("/%s/%s/stream?%s", kind, id, q.Encode())
 	}
 	// 必须是 Http：客户端看到 File 会当成"服务器本地文件"，
 	// 转而调用原生 LocalItemRepository 解析本地路径，必然失败（Playback Error）
@@ -136,17 +182,28 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		MediaAttachments:           []any{},
 		Formats:                    []string{},
 		RequiredHttpHeaders:        map[string]string{},
-		DirectStreamUrl:            streamURL,
+		DirectStreamUrl:            directURL,
 		AddApiKeyToDirectStreamUrl: false,
 		DefaultSubtitleStreamIndex: subtitleIndex,
 	}
-	c.JSON(200, gin.H{
-		"MediaSources":  []embyMediaSource{source},
-		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),
-	})
+	// 统一应用持久化的 media_info：电影用条目级，剧集用逐集信息（无则回落条目级）
+	applyEmbyMediaInfo(&source, target.MediaInfo, target.Duration)
+	if isAudio {
+		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）
+	} else {
+		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
+		if discoverSubs {
+			if subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath); len(subs) > 0 {
+				appendExternalSubtitleStreams(&source, subs, api, id, embyRequestToken(c))
+			}
+		}
+		applyDefaultSubtitleStream(&source)
+	}
+	return source
 }
 
-// embyStream 302 到签名直链
+// embyStream 直接 302 到网盘 CDN 直链，省一跳签名 /d/ 中转；
+// 解析失败时回落到签名直链。必须透传请求头：115 直链与 UA 绑定。
 func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	lib := loadEmbyLibrary(user)
 	target, ok := lib.playTarget(id)
@@ -154,8 +211,20 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		embyNotFound(c)
 		return
 	}
-	url := SignedStreamURL(c, target.RawPath)
-	c.Redirect(http.StatusFound, url)
+	if storage, err := fs.GetStorage(target.RawPath, &fs.GetStoragesArgs{}); err == nil && !common.ShouldProxy(storage, stdpath.Base(target.RawPath)) {
+		if link, _, err := fs.Link(c.Request.Context(), target.RawPath, model.LinkArgs{
+			IP:       c.ClientIP(),
+			Header:   c.Request.Header,
+			Redirect: true,
+		}); err == nil && link.URL != "" {
+			defer link.Close()
+			c.Header("Referrer-Policy", "no-referrer")
+			c.Header("Cache-Control", "max-age=0, no-cache, no-store, must-revalidate")
+			c.Redirect(http.StatusFound, link.URL)
+			return
+		}
+	}
+	c.Redirect(http.StatusFound, SignedStreamURL(c, target.RawPath))
 }
 
 // ==================== 图片 ====================
@@ -165,21 +234,27 @@ var dataURIPrefix = "data:image/"
 // embyImage 返回条目封面
 func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	var lib *embyLibrary
+	anonTagOnly := false
 	if user, ok := embyAuth(c); ok {
 		lib = loadEmbyLibrary(user)
 	} else if c.IsAborted() {
 		return
 	} else if allowAnon {
-		// Emby 客户端的封面 URL 不带 token，只能允许匿名访问；
-		// 但必须按访客身份做权限过滤，否则等于把整个媒体库（含 hidden、
-		// base_path 之外、meta 受保护的条目）的封面暴露给未登录用户。
-		// 访客被禁用时直接拒绝，不能退化成「全库可见」。
+		// 部分 Emby 客户端（如 Yamby）的封面 URL 不带 token，只能允许匿名访问。
+		// 访客启用时按访客身份做权限过滤；访客被禁用时退化为 tag 能力校验：
+		// 图片 URL 携带的 tag 是封面内容的哈希，只有拿到过条目数据的客户端
+		// 才知道正确 tag，校验通过才放行，避免把全库封面暴露给未登录用户。
 		guest, err := op.GetGuest()
-		if err != nil || guest.Disabled {
+		if err == nil && !guest.Disabled {
+			lib = loadEmbyLibrary(guest)
+		} else if c.Query("tag") != "" {
+			anonTagOnly = true
+			probe := &model.User{BasePath: "/"}
+			lib = loadEmbyLibrary(probe)
+		} else {
 			embyUnauthorized(c)
 			return
 		}
-		lib = loadEmbyLibrary(guest)
 	} else {
 		embyUnauthorized(c)
 		return
@@ -232,7 +307,29 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		c.Status(404)
 		return
 	}
-	serveEmbyCover(c, mediaItem)
+	if anonTagOnly {
+		want := embyImageTag(mediaItem)
+		if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
+			want = embyBackdropTag(mediaItem)
+		}
+		if want == "" || subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(want)) != 1 {
+			embyUnauthorized(c)
+			return
+		}
+	}
+	serveEmbyImage(c, mediaItem, embyImageTypeFromSegs(segs))
+}
+
+// embyImageTypeFromSegs 从 /Items/{id}/Images/{type} 路径中取图片类型，默认 Primary
+func embyImageTypeFromSegs(segs []string) string {
+	for i, s := range segs {
+		if strings.EqualFold(s, "images") && i+1 < len(segs) {
+			if t := strings.TrimSpace(segs[i+1]); t != "" {
+				return strings.ToLower(t)
+			}
+		}
+	}
+	return "primary"
 }
 
 // episodeSourceItem 按 ep-<itemID>-<season>-<num>（兼容旧的两段格式）在库内
@@ -252,7 +349,18 @@ func (l *embyLibrary) episodeSourceItem(id string) (*model.MediaItem, bool) {
 }
 
 func serveEmbyCover(c *gin.Context, item *model.MediaItem) {
+	serveEmbyImage(c, item, "primary")
+}
+
+// serveEmbyImage 输出指定类型的图片：Backdrop 优先使用 item.Backdrop，
+// 未刮削到背景图时回退封面；其他类型保持使用封面。
+func serveEmbyImage(c *gin.Context, item *model.MediaItem, imageType string) {
 	cover := strings.TrimSpace(item.Cover)
+	if strings.EqualFold(imageType, "backdrop") {
+		if backdrop := strings.TrimSpace(item.Backdrop); backdrop != "" {
+			cover = backdrop
+		}
+	}
 	if cover == "" {
 		c.Status(404)
 		return
@@ -283,11 +391,25 @@ func serveEmbyCover(c *gin.Context, item *model.MediaItem) {
 		return
 	}
 	if strings.HasPrefix(cover, "http://") || strings.HasPrefix(cover, "https://") {
-		c.Redirect(302, cover)
+		c.Redirect(302, rewriteImageProxy(cover))
 		return
 	}
 	// 本地缩略图路径
 	c.Redirect(302, SignedStreamURL(c, cover))
+}
+
+// rewriteImageProxy 按 media_image_proxy_base 设置把 image.tmdb.org 的图片
+// 重写到镜像/代理根地址并保留路径与查询参数；其他地址原样返回。
+func rewriteImageProxy(raw string) string {
+	base := strings.TrimSpace(setting.GetStr(conf.MediaImageProxyBase))
+	if base == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Hostname(), "image.tmdb.org") {
+		return raw
+	}
+	return strings.TrimRight(base, "/") + u.RequestURI()
 }
 
 // ==================== 歌词 ====================
@@ -382,16 +504,43 @@ func embyLyricsTrackEvents(content string, durationSec int) []gin.H {
 }
 
 // embySubtitleStream 处理 /Items/{id}/{mediaSourceId}/Subtitles/{index}/Stream.js
-// Emby Theater 用它拉取歌词行（JSON 形式的 TrackEvents）
+// 以及 /Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}。
+// 歌曲走原有歌词逻辑；视频条目按外挂字幕返回文件内容。
 func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 	lib := loadEmbyLibrary(user)
-	item, ok := lib.songByID(lib.origID(id))
-	if !ok || item.Lyrics == "" {
-		c.JSON(200, gin.H{"TrackEvents": []any{}})
+	if item, ok := lib.songByID(lib.origID(id)); ok {
+		// 歌词原有行为保持不变（歌曲条目走原逻辑）
+		if item.Lyrics == "" {
+			c.JSON(200, gin.H{"TrackEvents": []any{}})
+			return
+		}
+		events := embyLyricsTrackEvents(item.Lyrics, item.Duration)
+		c.JSON(200, gin.H{"TrackEvents": events, "TotalRecordCount": len(events)})
 		return
 	}
-	events := embyLyricsTrackEvents(item.Lyrics, item.Duration)
-	c.JSON(200, gin.H{"TrackEvents": events, "TotalRecordCount": len(events)})
+	target, ok := lib.playTarget(id)
+	if !ok {
+		embyNotFound(c)
+		return
+	}
+	rel, ok := embyRequestedSubtitleRel(c, target)
+	if !ok {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath)
+	if rel < 0 || rel >= len(subs) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	sub := subs[rel]
+	subPath := stdpath.Join(stdpath.Dir(target.RawPath), sub.FileName)
+	// 再校验一次路径权限，避免越权访问
+	if !CanUserAccessPath(user, subPath) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	serveExternalSubtitle(c, subPath, sub)
 }
 
 // ==================== 播放会话 / 用户状态 ====================
