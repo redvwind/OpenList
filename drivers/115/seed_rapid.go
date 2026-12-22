@@ -33,6 +33,12 @@ func (d *Pan115) RapidUploadByHashes(ctx context.Context, dstDir model.Obj, req 
 	if req.Open == nil {
 		return nil, errs.ErrUnavailableHash
 	}
+	// rapidUpload's token/signature need client.UserID/Userkey, which are
+	// only populated by GetUploadInfo; without this the server replies
+	// "sig invalid" even for correct hashes.
+	if ok, err := d.client.UploadAvailable(); err != nil || !ok {
+		return nil, err
+	}
 
 	src, err := req.Open()
 	if err != nil {
