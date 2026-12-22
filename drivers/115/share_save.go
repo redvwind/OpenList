@@ -1,0 +1,38 @@
+package _115
+
+import (
+	"context"
+	"strings"
+
+	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
+)
+
+const apiShareReceive = "https://115cdn.com/webapi/share/receive"
+
+// ShareReceive 原生转存：fileIDs 为空时整分享转存（mediary-scout 实测形态，
+// 不带 file_id）；非空时只转存指定 fid。115 服务端保留内部结构。
+// 需要登录态 cookie（本驱动即 cookie 挂载，如 /115-ops 的 alipaymini 槽位），
+// 零流量，不走 SHA1 秒传，也就没有二次校验问题。
+func (d *Pan115) ShareReceive(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error {
+	if err := d.WaitLimit(ctx); err != nil {
+		return err
+	}
+	result := driver115.BasicResp{}
+	form := map[string]string{
+		"share_code":   shareCode,
+		"receive_code": receiveCode,
+		"cid":          cid,
+	}
+	if len(fileIDs) > 0 {
+		form["file_id"] = strings.Join(fileIDs, ",")
+	}
+	req := d.client.NewRequest().
+		SetContext(ctx).
+		SetFormData(form).
+		SetHeader("referer", driver115.BuildShareReferer(shareCode, receiveCode)).
+		SetHeader("Origin", "https://115.com").
+		ForceContentType("application/json;charset=UTF-8").
+		SetResult(&result)
+	resp, err := req.Post(apiShareReceive)
+	return driver115.CheckErr(err, &result, resp)
+}
