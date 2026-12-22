@@ -9,6 +9,7 @@ import (
 	stdpath "path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -523,16 +524,29 @@ type tmdbSearchResult struct {
 	} `json:"results"`
 }
 
-// tmdbMovieDetail TMDB电影详情
+// tmdbMovieDetail TMDB电影/剧集详情
 type tmdbMovieDetail struct {
-	ID           int     `json:"id"`
-	Title        string  `json:"title"`
-	Overview     string  `json:"overview"`
-	PosterPath   string  `json:"poster_path"`
-	BackdropPath string  `json:"backdrop_path"`
-	ReleaseDate  string  `json:"release_date"`
-	VoteAverage  float32 `json:"vote_average"`
-	Genres       []struct {
+	ID                  int      `json:"id"`
+	Title               string   `json:"title"`
+	Name                string   `json:"name"` // 电视剧用 name
+	Overview            string   `json:"overview"`
+	PosterPath          string   `json:"poster_path"`
+	BackdropPath        string   `json:"backdrop_path"`
+	ReleaseDate         string   `json:"release_date"`
+	FirstAirDate        string   `json:"first_air_date"`
+	VoteAverage         float32  `json:"vote_average"`
+	OriginalLanguage    string   `json:"original_language"`
+	OriginCountry       []string `json:"origin_country"`
+	ProductionCountries []struct {
+		ISO3166_1 string `json:"iso_3166_1"`
+		Name      string `json:"name"`
+	} `json:"production_countries"`
+	SpokenLanguages []struct {
+		EnglishName string `json:"english_name"`
+		ISO639_1    string `json:"iso_639_1"`
+		Name        string `json:"name"`
+	} `json:"spoken_languages"`
+	Genres []struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	} `json:"genres"`
@@ -541,6 +555,220 @@ type tmdbMovieDetail struct {
 			Name string `json:"name"`
 		} `json:"cast"`
 	} `json:"credits"`
+}
+
+// tmdbOriginCountries 提取制片国家/地区代码：剧集用 origin_country，电影用 production_countries。
+func tmdbOriginCountries(detail *tmdbMovieDetail, mediaType string) []string {
+	if detail == nil {
+		return nil
+	}
+	var raw []string
+	if strings.EqualFold(mediaType, "tv") {
+		raw = append(raw, detail.OriginCountry...)
+		if len(raw) == 0 {
+			for _, c := range detail.ProductionCountries {
+				raw = append(raw, c.ISO3166_1)
+			}
+		}
+	} else {
+		for _, c := range detail.ProductionCountries {
+			raw = append(raw, c.ISO3166_1)
+		}
+		if len(raw) == 0 {
+			raw = append(raw, detail.OriginCountry...)
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(raw))
+	for _, code := range raw {
+		code = strings.ToUpper(strings.TrimSpace(code))
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		out = append(out, code)
+	}
+	return out
+}
+
+// tmdbSpokenLanguageToken 归一化 TMDB spoken_languages 条目：
+// 普通话统一成 cmn、粤语统一成 yue，其余保留 ISO 639-1 代码。
+func tmdbSpokenLanguageToken(iso, englishName, name string) string {
+	code := strings.ToLower(strings.TrimSpace(iso))
+	label := strings.ToLower(strings.TrimSpace(englishName + " " + name))
+	switch {
+	case code == "cn" || code == "yue" || strings.Contains(label, "cantonese") ||
+		strings.Contains(label, "粤语") || strings.Contains(label, "廣州話") || strings.Contains(label, "广州话"):
+		return "yue"
+	case code == "cmn" || strings.Contains(label, "mandarin") ||
+		strings.Contains(label, "普通话") || strings.Contains(label, "國語") || strings.Contains(label, "国语"):
+		return "cmn"
+	default:
+		return code
+	}
+}
+
+// tmdbSpokenLanguages 提取并去重 spoken_languages 代码。
+func tmdbSpokenLanguages(detail *tmdbMovieDetail) []string {
+	if detail == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(detail.SpokenLanguages))
+	for _, sl := range detail.SpokenLanguages {
+		tok := tmdbSpokenLanguageToken(sl.ISO639_1, sl.EnglishName, sl.Name)
+		if tok == "" || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
+// ParseTMDBExternalID 解析形如 "tmdb:123" 的 ExternalID。
+func ParseTMDBExternalID(externalID string) (int, bool) {
+	externalID = strings.TrimSpace(externalID)
+	if !strings.HasPrefix(strings.ToLower(externalID), "tmdb:") {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(externalID[5:]))
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// ScrapeVideoByTMDBID 按 ExternalID 中的 TMDB ID 拉取详情补全元数据，
+// 不访问存储/文件，适用于已有条目的语言/地区字段回填。
+func (s *TMDBScraper) ScrapeVideoByTMDBID(item *model.MediaItem) error {
+	if s.APIKey == "" {
+		return fmt.Errorf("TMDB API Key 未配置")
+	}
+	if item == nil {
+		return fmt.Errorf("empty media item")
+	}
+	tmdbID, ok := ParseTMDBExternalID(item.ExternalID)
+	if !ok {
+		return fmt.Errorf("无效的 TMDB ExternalID: %q", item.ExternalID)
+	}
+	mediaType := strings.ToLower(strings.TrimSpace(item.VideoType))
+	var detail *tmdbMovieDetail
+	var err error
+	if mediaType == "movie" || mediaType == "tv" {
+		detail, err = s.fetchVideoDetail(tmdbID, mediaType)
+	} else {
+		detail, err = s.fetchVideoDetail(tmdbID, "movie")
+		if err != nil {
+			mediaType = "tv"
+			detail, err = s.fetchVideoDetail(tmdbID, "tv")
+		} else {
+			mediaType = "movie"
+		}
+	}
+	if err != nil {
+		return err
+	}
+	applyTMDBDetailMetadata(item, detail, mediaType, tmdbID)
+	now := time.Now()
+	item.ScrapedAt = &now
+	return nil
+}
+
+func (s *TMDBScraper) fetchVideoDetail(tmdbID int, mediaType string) (*tmdbMovieDetail, error) {
+	if mediaType != "tv" {
+		mediaType = "movie"
+	}
+	detailURL := fmt.Sprintf("%s/%s/%d?api_key=%s&language=%s&append_to_response=credits",
+		s.BaseURL, mediaType, tmdbID, s.APIKey, url.QueryEscape(ScrapeLanguage()))
+	log.Debugf("[TMDB] 详情请求: %s", maskAPIKey(detailURL))
+	detailResp, err := s.client.Get(detailURL)
+	if err != nil {
+		return nil, fmt.Errorf("TMDB详情请求失败: %w", err)
+	}
+	defer detailResp.Body.Close()
+	detailBody, err := io.ReadAll(detailResp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("TMDB详情读取失败: %w", err)
+	}
+	if detailResp.StatusCode >= 400 {
+		return nil, fmt.Errorf("TMDB详情请求失败(status=%d)", detailResp.StatusCode)
+	}
+	var detail tmdbMovieDetail
+	if err := json.Unmarshal(detailBody, &detail); err != nil {
+		return nil, fmt.Errorf("TMDB详情解析失败: %w", err)
+	}
+	return &detail, nil
+}
+
+// applyTMDBDetailMetadata 把 TMDB 详情里尚未填充的字段写入条目。
+// 仅填空字段，已有值（含用户手动编辑）不覆盖。
+func applyTMDBDetailMetadata(item *model.MediaItem, detail *tmdbMovieDetail, mediaType string, tmdbID int) {
+	if item == nil || detail == nil {
+		return
+	}
+	title := detail.Title
+	if title == "" {
+		title = detail.Name
+	}
+	if title != "" {
+		defaultName := strings.TrimSuffix(item.FileName, stdpath.Ext(item.FileName))
+		if item.ScrapedName == "" || item.ScrapedName == defaultName {
+			item.ScrapedName = title
+		}
+	}
+	if item.Plot == "" {
+		item.Plot = detail.Overview
+	}
+	if item.Rating == 0 {
+		item.Rating = detail.VoteAverage
+	}
+	if item.ExternalID == "" && tmdbID > 0 {
+		item.ExternalID = fmt.Sprintf("tmdb:%d", tmdbID)
+	}
+	if item.VideoType == "" {
+		item.VideoType = mediaType
+	}
+	releaseDate := detail.ReleaseDate
+	if releaseDate == "" {
+		releaseDate = detail.FirstAirDate
+	}
+	if item.ReleaseDate == "" {
+		item.ReleaseDate = releaseDate
+	}
+	if item.Cover == "" && detail.PosterPath != "" {
+		item.Cover = tmdbImageBase + detail.PosterPath
+	}
+	if item.Cover != "" && item.Backdrop == "" && detail.BackdropPath != "" {
+		item.Backdrop = tmdbBackdropBase + detail.BackdropPath
+	}
+	if item.Genre == "" {
+		genres := make([]string, 0, len(detail.Genres))
+		for _, g := range detail.Genres {
+			genres = append(genres, g.Name)
+		}
+		item.Genre = strings.Join(genres, ",")
+	}
+	if item.Authors == "" {
+		actors := make([]string, 0)
+		for i, cast := range detail.Credits.Cast {
+			if i >= 10 {
+				break
+			}
+			actors = append(actors, cast.Name)
+		}
+		authorsJSON, _ := json.Marshal(actors)
+		item.Authors = string(authorsJSON)
+	}
+	if item.OriginalLanguage == "" && detail.OriginalLanguage != "" {
+		item.OriginalLanguage = strings.ToLower(strings.TrimSpace(detail.OriginalLanguage))
+	}
+	if item.OriginCountries == "" {
+		item.OriginCountries = strings.Join(tmdbOriginCountries(detail, mediaType), ",")
+	}
+	if item.SpokenLanguages == "" {
+		item.SpokenLanguages = strings.Join(tmdbSpokenLanguages(detail), ",")
+	}
 }
 
 // doTMDBSearch 执行一次TMDB搜索请求
@@ -1361,92 +1589,26 @@ func (s *TMDBScraper) ScrapeVideo(item *model.MediaItem) error {
 	}
 
 	// 获取详情（语言跟随「首选刮削语言」设置）
-	detailURL := fmt.Sprintf("%s/%s/%d?api_key=%s&language=%s&append_to_response=credits",
-		s.BaseURL, mediaType, first.ID, s.APIKey, url.QueryEscape(ScrapeLanguage()))
-	log.Debugf("[TMDB] 详情请求: %s", maskAPIKey(detailURL))
-
-	detailResp, err := s.client.Get(detailURL)
+	detail, err := s.fetchVideoDetail(first.ID, mediaType)
 	if err != nil {
-		return fmt.Errorf("TMDB详情请求失败: %w", err)
+		return err
 	}
-	defer detailResp.Body.Close()
-
-	detailBody, _ := io.ReadAll(detailResp.Body)
-	var detail tmdbMovieDetail
-	if err := json.Unmarshal(detailBody, &detail); err != nil {
-		return fmt.Errorf("TMDB详情解析失败: %w", err)
+	if detail.ID == 0 {
+		detail.ID = first.ID
+	}
+	if detail.Title == "" {
+		detail.Title = first.Name
+	}
+	if detail.ReleaseDate == "" {
+		detail.ReleaseDate = first.FirstAirDate
+	}
+	if detail.BackdropPath == "" {
+		detail.BackdropPath = first.BackdropPath
 	}
 
 	// 填充字段（仅填空字段，已有值不覆盖；ScrapedAt 由调用方统一设置）
 	title := detail.Title
-	if title == "" {
-		title = first.Name
-	}
-	// ScrapedName 处理：
-	//   - 扫描阶段会把「去扩展名的文件名」作为默认占位写入 ScrapedName，
-	//     这种占位值应该被刮削得到的真实标题覆盖；
-	//   - 用户手动编辑过的 ScrapedName 不会等于该占位值，保留不覆盖。
-	if title != "" {
-		defaultName := strings.TrimSuffix(item.FileName, stdpath.Ext(item.FileName))
-		if item.ScrapedName == "" || item.ScrapedName == defaultName {
-			item.ScrapedName = title
-		}
-	}
-	if item.Plot == "" {
-		item.Plot = detail.Overview
-	}
-	if item.Rating == 0 {
-		item.Rating = detail.VoteAverage
-	}
-	if item.ExternalID == "" {
-		item.ExternalID = fmt.Sprintf("tmdb:%d", detail.ID)
-	}
-	if item.VideoType == "" {
-		item.VideoType = mediaType
-	}
-
-	releaseDate := detail.ReleaseDate
-	if releaseDate == "" {
-		releaseDate = first.FirstAirDate
-	}
-	if item.ReleaseDate == "" {
-		item.ReleaseDate = releaseDate
-	}
-
-	if item.Cover == "" && detail.PosterPath != "" {
-		item.Cover = tmdbImageBase + detail.PosterPath
-	}
-	if item.Cover != "" && item.Backdrop == "" {
-		backdropPath := detail.BackdropPath
-		if backdropPath == "" {
-			backdropPath = first.BackdropPath
-		}
-		if backdropPath != "" {
-			item.Backdrop = tmdbBackdropBase + backdropPath
-		}
-	}
-
-	// 类型
-	if item.Genre == "" {
-		genres := make([]string, 0, len(detail.Genres))
-		for _, g := range detail.Genres {
-			genres = append(genres, g.Name)
-		}
-		item.Genre = strings.Join(genres, ",")
-	}
-
-	// 演员（取前10个）
-	if item.Authors == "" {
-		actors := make([]string, 0)
-		for i, cast := range detail.Credits.Cast {
-			if i >= 10 {
-				break
-			}
-			actors = append(actors, cast.Name)
-		}
-		authorsJSON, _ := json.Marshal(actors)
-		item.Authors = string(authorsJSON)
-	}
+	applyTMDBDetailMetadata(item, detail, mediaType, detail.ID)
 
 	now := time.Now()
 	item.ScrapedAt = &now

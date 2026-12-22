@@ -881,7 +881,9 @@ func EmbyAPI(c *gin.Context) {
 		c.Status(204)
 	// 媒体库页（电影/剧集/音乐）筛选栏依赖的分面接口，缺失返回 404 会让整页报错
 	case method == "GET" && len(lower) == 2 && lower[0] == "items" && (lower[1] == "filters" || lower[1] == "filters2"):
-		c.JSON(200, gin.H{"Genres": []any{}, "Tags": []any{}, "OfficialRatings": []any{}, "Years": []any{}})
+		embyFiltersEndpoint(c, user)
+	case method == "GET" && len(lower) == 1 && lower[0] == "genres":
+		embyGenresEndpoint(c, user)
 	case method == "GET" && len(lower) == 1 && embyEmptyListRoot[lower[0]]:
 		c.JSON(200, gin.H{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": 0})
 	// 用户态条目
@@ -924,7 +926,7 @@ func embyNotFound(c *gin.Context) {
 
 // embyEmptyListRoot 本服务无对应数据、但客户端页面一定会请求的顶层集合接口
 var embyEmptyListRoot = map[string]bool{
-	"genres": true, "musicgenres": true, "studios": true, "tags": true,
+	"musicgenres": true, "studios": true, "tags": true,
 	"officialratings": true, "years": true, "collections": true,
 	"playlists": true, "trailers": true, "channels": true, "livetv": true,
 }

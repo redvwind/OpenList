@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	stdpath "path"
@@ -18,21 +19,215 @@ import (
 
 // ==================== 媒体库索引 ====================
 
+// 四个视频媒体库。扫描路径 basename 映射到库；纪录片/演唱会等没有独立库，
+// 只按扫描路径归类（无法映射时回落到条目的 VideoType）。
+const (
+	embyLibMovie   = "lib-movie"
+	embyLibTV      = "lib-tv"
+	embyLibAnime   = "lib-anime"
+	embyLibVariety = "lib-variety"
+	embyLibMusic   = "lib-music"
+)
+
+type embyVideoLibraryDef struct {
+	ID             string
+	Name           string
+	CollectionType string
+	ViewType       string
+	Subviews       []string
+}
+
+var embyVideoLibraries = []embyVideoLibraryDef{
+	{ID: embyLibMovie, Name: "电影", CollectionType: "movies", ViewType: "movies", Subviews: []string{"movies"}},
+	{ID: embyLibTV, Name: "电视剧", CollectionType: "tvshows", ViewType: "tvshows"},
+	{ID: embyLibAnime, Name: "动漫（含剧场版）", CollectionType: "tvshows", ViewType: "tvshows"},
+	{ID: embyLibVariety, Name: "综艺", CollectionType: "tvshows", ViewType: "tvshows"},
+}
+
+func isEmbyVideoLibraryID(id string) bool {
+	switch id {
+	case embyLibMovie, embyLibTV, embyLibAnime, embyLibVariety:
+		return true
+	}
+	return false
+}
+
+func normalizeLibraryKey(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		switch r {
+		case ' ', '\t', '.', '_', '-', '·', '(', ')', '（', '）', '[', ']', '【', '】', '/', '\\':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isASCIILetterByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func libraryContainsKeyword(normalized, keyword string) bool {
+	if normalized == "" || keyword == "" {
+		return false
+	}
+	asciiWord := true
+	for i := 0; i < len(keyword); i++ {
+		if !isASCIILetterByte(keyword[i]) {
+			asciiWord = false
+			break
+		}
+	}
+	if !asciiWord {
+		return strings.Contains(normalized, keyword)
+	}
+	for start := 0; start < len(normalized); {
+		pos := strings.Index(normalized[start:], keyword)
+		if pos < 0 {
+			return false
+		}
+		idx := start + pos
+		end := idx + len(keyword)
+		leftOK := idx == 0 || !isASCIILetterByte(normalized[idx-1])
+		rightOK := end == len(normalized) || !isASCIILetterByte(normalized[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = idx + 1
+	}
+	return false
+}
+
+var (
+	animeLibraryKeywords   = []string{"anime", "animation", "动漫", "动画", "番剧"}
+	varietyLibraryKeywords = []string{"variety", "综艺"}
+	movieLibraryKeywords   = []string{"movies", "movie", "films", "film", "电影", "影片"}
+	tvLibraryKeywords      = []string{"tvshows", "tvshow", "tv", "series", "电视剧", "剧集", "连续剧", "电视节目"}
+)
+
+func libraryForPathText(text string) string {
+	norm := normalizeLibraryKey(text)
+	if norm == "" {
+		return ""
+	}
+	for _, kw := range animeLibraryKeywords {
+		if libraryContainsKeyword(norm, kw) {
+			return embyLibAnime
+		}
+	}
+	for _, kw := range varietyLibraryKeywords {
+		if libraryContainsKeyword(norm, kw) {
+			return embyLibVariety
+		}
+	}
+	for _, kw := range movieLibraryKeywords {
+		if libraryContainsKeyword(norm, kw) {
+			return embyLibMovie
+		}
+	}
+	for _, kw := range tvLibraryKeywords {
+		if libraryContainsKeyword(norm, kw) {
+			return embyLibTV
+		}
+	}
+	return ""
+}
+
+// videoLibraryForScanPath 根据扫描路径 basename（如 Movies/TV/Anime/Variety）映射媒体库。
+func videoLibraryForScanPath(sp *model.MediaScanPath) string {
+	if sp == nil {
+		return ""
+	}
+	base := stdpath.Base(strings.TrimRight(strings.ReplaceAll(sp.Path, "\\", "/"), "/"))
+	if base == "." || base == "/" {
+		base = ""
+	}
+	if lib := libraryForPathText(base); lib != "" {
+		return lib
+	}
+	return libraryForPathText(sp.Name)
+}
+
+func fallbackVideoLibrary(it *model.MediaItem) string {
+	if it != nil {
+		switch it.VideoType {
+		case "movie":
+			return embyLibMovie
+		case "tv":
+			return embyLibTV
+		}
+		// 与 isEmbySeriesItem 的旧规则一致：无法判定时文件夹按剧集、单文件按电影
+		if it.IsFolder {
+			return embyLibTV
+		}
+		return embyLibMovie
+	}
+	return embyLibTV
+}
+
 type embyLibrary struct {
 	user   *model.User
 	videos []model.MediaItem
 	music  []model.MediaItem
+
+	// scanPathLibraries: 扫描路径 ID -> lib-*（仅视频路径）
+	scanPathLibraries map[uint]string
+	// itemLibraries: 条目 ID -> lib-*（加载时按扫描路径/类型解析一次）
+	itemLibraries map[uint]string
+	subCache      map[string][]externalSubtitle
 
 	userData map[[2]uint]*model.MediaUserData
 	// ids 保存 GUID -> 内部可读 ID 的映射，客户端只会回传 GUID
 	ids map[string]string
 }
 
+func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
+	if it == nil {
+		return embyLibTV
+	}
+	if l != nil {
+		if lib, ok := l.itemLibraries[it.ID]; ok && lib != "" {
+			return lib
+		}
+		if it.ScanPathID != 0 {
+			if lib, ok := l.scanPathLibraries[it.ScanPathID]; ok && lib != "" {
+				return lib
+			}
+		}
+	}
+	return fallbackVideoLibrary(it)
+}
+
+func (l *embyLibrary) externalSubtitlesFor(rawPath string) []externalSubtitle {
+	if rawPath == "" {
+		return nil
+	}
+	if l.subCache == nil {
+		l.subCache = map[string][]externalSubtitle{}
+	}
+	if subs, ok := l.subCache[rawPath]; ok {
+		return subs
+	}
+	subs := discoverExternalSubtitles(context.Background(), rawPath)
+	l.subCache[rawPath] = subs
+	return subs
+}
+
 func loadEmbyLibrary(user *model.User) *embyLibrary {
 	l := &embyLibrary{
-		user:     user,
-		userData: map[[2]uint]*model.MediaUserData{},
-		ids:      map[string]string{},
+		user:              user,
+		scanPathLibraries: map[uint]string{},
+		itemLibraries:     map[uint]string{},
+		userData:          map[[2]uint]*model.MediaUserData{},
+		ids:               map[string]string{},
+	}
+	if paths, err := db.ListMediaScanPaths(model.MediaTypeVideo); err == nil {
+		for i := range paths {
+			if lib := videoLibraryForScanPath(&paths[i]); lib != "" {
+				l.scanPathLibraries[paths[i].ID] = lib
+			}
+		}
 	}
 	if MediaTypeEnabled(model.MediaTypeVideo) {
 		items, err := db.ListAllMediaItems(model.MediaTypeVideo)
@@ -43,6 +238,17 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 				}
 			}
 		}
+	}
+	for i := range l.videos {
+		it := &l.videos[i]
+		lib := ""
+		if it.ScanPathID != 0 {
+			lib = l.scanPathLibraries[it.ScanPathID]
+		}
+		if lib == "" {
+			lib = fallbackVideoLibrary(it)
+		}
+		l.itemLibraries[it.ID] = lib
 	}
 	if MediaTypeEnabled(model.MediaTypeMusic) {
 		items, err := db.ListAllMediaItems(model.MediaTypeMusic)
@@ -104,9 +310,11 @@ func (l *embyLibrary) registerIDs() {
 		l.ids[embyGUID(orig)] = orig
 	}
 	register("root")
-	register("lib-movie")
-	register("lib-tv")
-	register("lib-music")
+	register(embyLibMovie)
+	register(embyLibTV)
+	register(embyLibAnime)
+	register(embyLibVariety)
+	register(embyLibMusic)
 	for i := range l.videos {
 		register(fmt.Sprintf("mv-%d", l.videos[i].ID))
 	}
@@ -147,6 +355,7 @@ func (l *embyLibrary) userDataOf(itemID uint, episodeIndex int) *embyUserData {
 type embySeries struct {
 	Key      string
 	Name     string
+	Library  string
 	Items    []model.MediaItem
 	Year     int
 	Overview string
@@ -167,12 +376,21 @@ func isEmbySeriesItem(it *model.MediaItem) bool {
 	return it.IsFolder
 }
 
-func seriesKeyOf(item *model.MediaItem) string {
+func seriesKeyBase(item *model.MediaItem) string {
 	name := item.ScrapedName
 	if name == "" {
 		name = strings.TrimSuffix(stdpath.Base(mediaFolderOf(item)), "/")
 	}
-	return embyHash("series:" + strings.ToLower(name))
+	return "series:" + strings.ToLower(name)
+}
+
+func seriesKeyOf(item *model.MediaItem) string {
+	return embyHash(seriesKeyBase(item))
+}
+
+// seriesKeyOf 带媒体库隔离：不同库里的同名剧集不会合并成同一个系列。
+func (l *embyLibrary) seriesKeyOf(item *model.MediaItem) string {
+	return embyHash(seriesKeyBase(item) + "@" + l.libraryOf(item))
 }
 
 func seriesNameOf(item *model.MediaItem) string {
@@ -194,10 +412,10 @@ func (l *embyLibrary) seriesList() []*embySeries {
 		if !isEmbySeriesItem(it) {
 			continue
 		}
-		key := seriesKeyOf(it)
+		key := l.seriesKeyOf(it)
 		s, ok := index[key]
 		if !ok {
-			s = &embySeries{Key: key, Name: seriesNameOf(it), Cover: it.Cover}
+			s = &embySeries{Key: key, Name: seriesNameOf(it), Library: l.libraryOf(it), Cover: it.Cover}
 			if len(it.ReleaseDate) >= 4 {
 				s.Year, _ = strconv.Atoi(it.ReleaseDate[:4])
 			}
@@ -335,7 +553,7 @@ func (l *embyLibrary) episodesOf(seriesKey string, season int) []*embyEpisode {
 	var out []*embyEpisode
 	for i := range l.videos {
 		it := &l.videos[i]
-		if !isEmbySeriesItem(it) || seriesKeyOf(it) != seriesKey {
+		if !isEmbySeriesItem(it) || l.seriesKeyOf(it) != seriesKey {
 			continue
 		}
 		if it.IsFolder {
@@ -441,12 +659,12 @@ func (l *embyLibrary) findEpisode(id string) *embyEpisode {
 				continue
 			}
 			return &embyEpisode{ID: id, Item: item, Episode: ep, Index: n, Season: s,
-				SeriesKey: seriesKeyOf(item), SeriesName: seriesNameOf(item)}
+				SeriesKey: l.seriesKeyOf(item), SeriesName: seriesNameOf(item)}
 		}
 		return nil
 	}
 	return &embyEpisode{ID: id, Item: item, Index: num, Season: season,
-		SeriesKey: seriesKeyOf(item), SeriesName: seriesNameOf(item)}
+		SeriesKey: l.seriesKeyOf(item), SeriesName: seriesNameOf(item)}
 }
 
 // resumeEpisodeID 根据「条目 + 集号」还原 Emby 集 ID。
@@ -563,6 +781,27 @@ func (l *embyLibrary) albumByKey(key string) *embyAlbum {
 
 // ==================== DTO 构造 ====================
 
+func (l *embyLibrary) setEmbyItemMetadata(e *embyItem, item *model.MediaItem, mediaInfo, rawPath string, extraNames ...string) {
+	if e == nil || item == nil {
+		return
+	}
+	e.Genres = embyGenresOf(item)
+	e.GenreItems = nil
+	for _, g := range e.Genres {
+		e.GenreItems = append(e.GenreItems, embyNameID{Name: g, Id: l.guid("genre-" + strings.ToLower(g))})
+	}
+	var subs []externalSubtitle
+	if rawPath != "" && !mediaInfoHasChineseSubtitle(mediaInfo) {
+		subs = l.externalSubtitlesFor(rawPath)
+	}
+	tags := deriveEmbyTags(item, mediaInfo, subs, extraNames...)
+	e.Tags = tags
+	e.TagItems = nil
+	for _, t := range tags {
+		e.TagItems = append(e.TagItems, embyNameID{Name: t, Id: l.guid("tag-" + strings.ToLower(t))})
+	}
+}
+
 func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 	year := 0
 	if len(it.ReleaseDate) >= 4 {
@@ -572,12 +811,22 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 	if name == "" {
 		name = strings.TrimSuffix(it.FileName, stdpath.Ext(it.FileName))
 	}
+	mediaInfo := it.MediaInfo
+	rawPath := MediaItemFilePath(it)
+	var extraNames []string
+	if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
+		rawPath = MediaEpisodeFilePath(it, &eps[0])
+		extraNames = append(extraNames, eps[0].FileName)
+		if eps[0].MediaInfo != "" {
+			mediaInfo = eps[0].MediaInfo
+		}
+	}
 	e := &embyItem{
 		Name:            name,
 		SortName:        name,
 		ServerId:        embyServerID(),
 		Id:              l.guid(fmt.Sprintf("mv-%d", it.ID)),
-		ParentId:        l.guid("lib-movie"),
+		ParentId:        l.guid(l.libraryOf(it)),
 		Type:            "Movie",
 		MediaType:       "Video",
 		IsFolder:        false,
@@ -600,6 +849,7 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 		}
 	}
 	setEmbyItemImageTags(e, it)
+	l.setEmbyItemMetadata(e, it, mediaInfo, rawPath, extraNames...)
 	if it.ExternalID != "" {
 		e.ProviderIds["Tmdb"] = it.ExternalID
 	}
@@ -607,12 +857,19 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 }
 
 func (l *embyLibrary) seriesItem(s *embySeries) *embyItem {
+	lib := s.Library
+	if lib == "" && len(s.Items) > 0 {
+		lib = l.libraryOf(&s.Items[0])
+	}
+	if lib == "" {
+		lib = embyLibTV
+	}
 	e := &embyItem{
 		Name:           s.Name,
 		SortName:       s.Name,
 		ServerId:       embyServerID(),
 		Id:             l.guid("sr-" + s.Key),
-		ParentId:       l.guid("lib-tv"),
+		ParentId:       l.guid(lib),
 		Type:           "Series",
 		IsFolder:       true,
 		ProductionYear: s.Year,
@@ -625,8 +882,38 @@ func (l *embyLibrary) seriesItem(s *embySeries) *embyItem {
 		UserData:       &embyUserData{},
 	}
 	setEmbyItemImageTags(e, &s.Items[0])
-	if s.Items[0].ExternalID != "" {
-		e.ProviderIds["Tmdb"] = s.Items[0].ExternalID
+	first := &s.Items[0]
+	mediaInfo := first.MediaInfo
+	rawPath := MediaItemFilePath(first)
+	var extraNames []string
+	if eps := parseEpisodeList(first); len(eps) > 0 && eps[0].FileName != "" {
+		rawPath = MediaEpisodeFilePath(first, &eps[0])
+		extraNames = append(extraNames, eps[0].FileName)
+		if eps[0].MediaInfo != "" {
+			mediaInfo = eps[0].MediaInfo
+		}
+	}
+	l.setEmbyItemMetadata(e, first, mediaInfo, rawPath, extraNames...)
+	// 系列的类型取所有子条目的并集
+	var genres []string
+	seen := map[string]bool{}
+	for i := range s.Items {
+		for _, g := range embyGenresOf(&s.Items[i]) {
+			if !seen[g] {
+				seen[g] = true
+				genres = append(genres, g)
+			}
+		}
+	}
+	if len(genres) > 0 {
+		e.Genres = genres
+		e.GenreItems = nil
+		for _, g := range genres {
+			e.GenreItems = append(e.GenreItems, embyNameID{Name: g, Id: l.guid("genre-" + strings.ToLower(g))})
+		}
+	}
+	if first.ExternalID != "" {
+		e.ProviderIds["Tmdb"] = first.ExternalID
 	}
 	return e
 }
@@ -745,6 +1032,7 @@ func (l *embyLibrary) episodeItem(ep *embyEpisode) *embyItem {
 		}
 	}
 	setEmbyItemImageTags(e, ep.Item)
+	l.setEmbyItemMetadata(e, ep.Item, episodeMediaInfo(ep.Item, &ep.Episode), rawPath, ep.Episode.FileName)
 	if tag := embyBackdropTag(ep.Item); tag != "" {
 		e.ParentBackdropItemId = e.SeriesId
 		e.ParentBackdropImageTags = []string{tag}
@@ -758,7 +1046,7 @@ func (l *embyLibrary) albumItem(al *embyAlbum) *embyItem {
 		SortName:       al.Name,
 		ServerId:       embyServerID(),
 		Id:             l.guid("al-" + al.Key),
-		ParentId:       l.guid("lib-music"),
+		ParentId:       l.guid(embyLibMusic),
 		Type:           "MusicAlbum",
 		IsFolder:       true,
 		AlbumArtist:    al.Artist,
@@ -837,39 +1125,42 @@ func (l *embyLibrary) songByID(id string) (*model.MediaItem, bool) {
 // ==================== 视图 / 列表 ====================
 
 func (l *embyLibrary) viewItems() []*embyItem {
-	movieCount, seriesCount := 0, 0
+	movieCounts := map[string]int{}
+	seriesCounts := map[string]int{}
 	for i := range l.videos {
-		if isEmbySeriesItem(&l.videos[i]) {
+		it := &l.videos[i]
+		if isEmbySeriesItem(it) {
 			continue
 		}
-		movieCount++
+		movieCounts[l.libraryOf(it)]++
 	}
-	seriesCount = len(l.seriesList())
+	for _, s := range l.seriesList() {
+		lib := s.Library
+		if lib == "" {
+			lib = embyLibTV
+		}
+		seriesCounts[lib]++
+	}
 	albumCount := len(l.albums())
 
 	var out []*embyItem
 	if MediaTypeEnabled(model.MediaTypeVideo) {
-		out = append(out, &embyItem{
-			Name: "Movies", SortName: "Movies", ServerId: embyServerID(),
-			Id: l.guid("lib-movie"), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
-			CollectionType: "movies", ViewType: "movies", LocationType: "FileSystem",
-			ChildCount: movieCount, RecursiveItemCount: movieCount,
-			// 只声明客户端能正常处理的子视图，避免生成 OpenList 没有实现的 tab
-			Subviews:  []string{"movies"},
-			ImageTags: map[string]string{}, UserData: &embyUserData{},
-		})
-		out = append(out, &embyItem{
-			Name: "TV Shows", SortName: "TV Shows", ServerId: embyServerID(),
-			Id: l.guid("lib-tv"), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
-			CollectionType: "tvshows", ViewType: "tvshows", LocationType: "FileSystem",
-			ChildCount: seriesCount, RecursiveItemCount: seriesCount,
-			ImageTags: map[string]string{}, UserData: &embyUserData{},
-		})
+		for _, def := range embyVideoLibraries {
+			count := movieCounts[def.ID] + seriesCounts[def.ID]
+			out = append(out, &embyItem{
+				Name: def.Name, SortName: def.Name, ServerId: embyServerID(),
+				Id: l.guid(def.ID), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
+				CollectionType: def.CollectionType, ViewType: def.ViewType, LocationType: "FileSystem",
+				ChildCount: count, RecursiveItemCount: count,
+				Subviews:  def.Subviews,
+				ImageTags: map[string]string{}, UserData: &embyUserData{},
+			})
+		}
 	}
 	if MediaTypeEnabled(model.MediaTypeMusic) {
 		out = append(out, &embyItem{
 			Name: "Music", SortName: "Music", ServerId: embyServerID(),
-			Id: l.guid("lib-music"), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
+			Id: l.guid(embyLibMusic), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
 			CollectionType: "music", ViewType: "music", LocationType: "FileSystem",
 			ChildCount: albumCount, RecursiveItemCount: albumCount,
 			ImageTags: map[string]string{}, UserData: &embyUserData{},
@@ -926,9 +1217,13 @@ func embyHomeSections() []gin.H {
 
 // embySectionItems 返回首页某个分区的条目
 func embySectionItems(user *model.User, sectionID string) gin.H {
+	lib := loadEmbyLibrary(user)
 	if sectionID == "userviews" {
-		lib := loadEmbyLibrary(user)
 		items := lib.viewItems()
+		return gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}
+	}
+	if isEmbyVideoLibraryID(sectionID) {
+		items := lib.childrenOf(sectionID)
 		return gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}
 	}
 	return gin.H{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": 0}
@@ -948,21 +1243,27 @@ func (l *embyLibrary) childrenOf(parentID string) []*embyItem {
 	switch {
 	case parentID == "" || parentID == "root":
 		return l.viewItems()
-	case parentID == "lib-movie":
+	case isEmbyVideoLibraryID(parentID):
 		var out []*embyItem
 		for i := range l.videos {
-			if !isEmbySeriesItem(&l.videos[i]) {
-				out = append(out, l.movieItem(&l.videos[i]))
+			it := &l.videos[i]
+			if l.libraryOf(it) != parentID || isEmbySeriesItem(it) {
+				continue
 			}
+			out = append(out, l.movieItem(it))
 		}
-		return out
-	case parentID == "lib-tv":
-		var out []*embyItem
 		for _, s := range l.seriesList() {
+			lib := s.Library
+			if lib == "" {
+				lib = embyLibTV
+			}
+			if lib != parentID {
+				continue
+			}
 			out = append(out, l.seriesItem(s))
 		}
 		return out
-	case parentID == "lib-music":
+	case parentID == embyLibMusic:
 		var out []*embyItem
 		for _, a := range l.albums() {
 			out = append(out, l.albumItem(a))
@@ -1107,6 +1408,15 @@ func (l *embyLibrary) allItemsFor(include []string) []*embyItem {
 }
 
 func filterEmbyItems(items []*embyItem, c *gin.Context) []*embyItem {
+	genres := embySplitCSV(c.Query("Genres"))
+	tags := embySplitCSV(c.Query("Tags"))
+	years := embySplitCSV(c.Query("Years"))
+	yearSet := map[int]bool{}
+	for _, y := range years {
+		if n, err := strconv.Atoi(y); err == nil {
+			yearSet[n] = true
+		}
+	}
 	include := embySplitCSV(c.Query("IncludeItemTypes"))
 	exclude := embySplitCSV(c.Query("ExcludeItemTypes"))
 	mediaTypes := embySplitCSV(c.Query("MediaTypes"))
@@ -1117,6 +1427,14 @@ func filterEmbyItems(items []*embyItem, c *gin.Context) []*embyItem {
 	idSet := map[string]bool{}
 	for _, id := range embySplitCSV(c.Query("Ids")) {
 		idSet[strings.ToLower(id)] = true
+	}
+	matchAny := func(values, wanted []string) bool {
+		for _, v := range values {
+			if embyInList(wanted, v) {
+				return true
+			}
+		}
+		return false
 	}
 
 	var out []*embyItem
@@ -1129,6 +1447,17 @@ func filterEmbyItems(items []*embyItem, c *gin.Context) []*embyItem {
 		}
 		if len(mediaTypes) > 0 && !embyInList(mediaTypes, it.MediaType) {
 			continue
+		}
+		if len(genres) > 0 && !matchAny(it.Genres, genres) {
+			continue
+		}
+		if len(tags) > 0 && !matchAny(it.Tags, tags) {
+			continue
+		}
+		if len(years) > 0 {
+			if it.ProductionYear == 0 || !yearSet[it.ProductionYear] {
+				continue
+			}
 		}
 		if len(idSet) > 0 && !idSet[strings.ToLower(it.Id)] {
 			continue
@@ -1167,6 +1496,90 @@ func filterEmbyItems(items []*embyItem, c *gin.Context) []*embyItem {
 
 func embyTypeMatches(itemType, wanted string) bool {
 	return embyInList(embySplitCSV(wanted), itemType)
+}
+
+// embyLibraryFacets 汇总当前媒体库可用的类型/标签/年份筛选值。
+func embyLibraryFacets(lib *embyLibrary) (genres, tags []string, years []int) {
+	genreSeen := map[string]bool{}
+	tagSeen := map[string]bool{}
+	yearSeen := map[int]bool{}
+	addGenre := func(g string) {
+		if g == "" || genreSeen[g] {
+			return
+		}
+		genreSeen[g] = true
+		genres = append(genres, g)
+	}
+	addTag := func(t string) {
+		if t == "" || tagSeen[t] {
+			return
+		}
+		tagSeen[t] = true
+		tags = append(tags, t)
+	}
+	for i := range lib.videos {
+		it := &lib.videos[i]
+		for _, g := range embyGenresOf(it) {
+			addGenre(g)
+		}
+		mediaInfo := it.MediaInfo
+		var extra []string
+		if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
+			extra = append(extra, eps[0].FileName)
+			if eps[0].MediaInfo != "" {
+				mediaInfo = eps[0].MediaInfo
+			}
+		}
+		for _, t := range deriveEmbyTags(it, mediaInfo, nil, extra...) {
+			addTag(t)
+		}
+		if len(it.ReleaseDate) >= 4 {
+			if y, err := strconv.Atoi(it.ReleaseDate[:4]); err == nil && y > 0 {
+				yearSeen[y] = true
+			}
+		}
+	}
+	for y := range yearSeen {
+		years = append(years, y)
+	}
+	sort.Strings(genres)
+	sort.Strings(tags)
+	sort.Ints(years)
+	return genres, tags, years
+}
+
+func embyGenresEndpoint(c *gin.Context, user *model.User) {
+	lib := loadEmbyLibrary(user)
+	genres, _, _ := embyLibraryFacets(lib)
+	items := make([]*embyItem, 0, len(genres))
+	for _, g := range genres {
+		items = append(items, &embyItem{
+			Name: g, SortName: g, ServerId: embyServerID(),
+			Id: lib.guid("genre-" + strings.ToLower(g)), Type: "Genre",
+			ImageTags: map[string]string{}, UserData: &embyUserData{},
+		})
+	}
+	c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items), StartIndex: 0})
+}
+
+func embyFiltersEndpoint(c *gin.Context, user *model.User) {
+	lib := loadEmbyLibrary(user)
+	genres, tags, years := embyLibraryFacets(lib)
+	if genres == nil {
+		genres = []string{}
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	if years == nil {
+		years = []int{}
+	}
+	c.JSON(200, gin.H{
+		"Genres":          genres,
+		"Tags":            tags,
+		"OfficialRatings": []string{},
+		"Years":           years,
+	})
 }
 
 // sortEmbyItems 支持多个排序键（SortBy=SeriesSortName,ParentIndexNumber,IndexNumber,SortName）
@@ -1521,7 +1934,7 @@ func embyChildren(c *gin.Context, lib *embyLibrary, parentID string) {
 
 func embyLatest(c *gin.Context, lib *embyLibrary) {
 	// 客户端按媒体库分别请求"最近添加"：带 ParentId 时只返回该库内容，避免电影/电视剧/音乐互相串
-	if pid := lib.origID(c.Query("ParentId")); pid == "lib-movie" || pid == "lib-tv" || pid == "lib-music" {
+	if pid := lib.origID(c.Query("ParentId")); isEmbyVideoLibraryID(pid) || pid == embyLibMusic {
 		items := filterEmbyItems(lib.childrenOf(pid), c)
 		sort.SliceStable(items, func(i, j int) bool { return items[i].DateCreated > items[j].DateCreated })
 		_, limit := embyPaging(c)
@@ -1674,7 +2087,7 @@ func embyNextUp(c *gin.Context, lib *embyLibrary) {
 			if rows, err := db.ListMediaResume(lib.user.ID, 200); err == nil {
 				nextIdx := -1
 				for _, row := range rows {
-					if seriesKeyOf(&model.MediaItem{ScrapedName: s.Name}) == s.Key &&
+					if lib.seriesKeyOf(&model.MediaItem{ScrapedName: s.Name, ScanPathID: s.Items[0].ScanPathID, VideoType: s.Items[0].VideoType}) == s.Key &&
 						row.ItemID == s.Items[0].ID && row.EpisodeIndex > 0 {
 						nextIdx = row.EpisodeIndex + 1
 						break
