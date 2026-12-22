@@ -69,12 +69,17 @@ type MediaItem struct {
 	Backdrop    string `json:"backdrop"` // 背景图URL或本地路径
 	// MediaInfo 媒体技术信息 JSON（容器/大小/时长/码率/轨道）
 	MediaInfo   string  `gorm:"type:text"               json:"media_info"`
-	ReleaseDate string  `json:"release_date"`                           // 发布时间，格式 YYYY-MM-DD
-	Rating      float32 `json:"rating"`                                 // 评分 0-10
-	Genre       string  `json:"genre"`                                  // 类型，逗号分隔，如 "动作,科幻"
-	Authors     string  `gorm:"type:text"               json:"authors"` // 作者/演员，JSON数组字符串
-	Plot        string  `gorm:"type:text"               json:"plot"`    // 剧情/内容介绍
-	Reviews     string  `gorm:"type:text"               json:"reviews"` // 用户评价，JSON数组字符串
+	ReleaseDate string  `json:"release_date"` // 发布时间，格式 YYYY-MM-DD
+	Rating      float32 `json:"rating"`       // 评分 0-10
+	Genre       string  `json:"genre"`        // 类型，逗号分隔，如 "动作,科幻"
+	// 语言 / 地区元数据（TMDB 刮削，可用于 Emby 标签与筛选）
+	OriginalLanguage string `json:"original_language"`                      // 原始语言代码，如 zh / en / ja / cn
+	OriginCountries  string `json:"origin_countries"`                       // 制片国家/地区代码，逗号分隔，如 CN,HK
+	SpokenLanguages  string `json:"spoken_languages"`                       // 语言代码，逗号分隔，如 cmn,yue,en
+	ManualTags       string `json:"manual_tags"`                            // 手动标签，逗号分隔（如 经典）
+	Authors          string `gorm:"type:text"               json:"authors"` // 作者/演员，JSON数组字符串
+	Plot             string `gorm:"type:text"               json:"plot"`    // 剧情/内容介绍
+	Reviews          string `gorm:"type:text"               json:"reviews"` // 用户评价，JSON数组字符串
 
 	// 外部ID（用于刮削关联）
 	ExternalID string `json:"external_id"` // TMDB ID / Discogs ID / 豆瓣ID
