@@ -50,6 +50,34 @@ func episodeMediaInfo(item *model.MediaItem, ep *model.EpisodeInfo) string {
 	return ""
 }
 
+// playTargetForMovieItem 根据电影条目（任一版本）构造播放目标。
+// ItemID 指向多版本组的代表条目，进度/已播放状态按标题统一记录。
+func playTargetForMovieItem(it *model.MediaItem, progressItemID uint) *embyPlayTarget {
+	if it == nil {
+		return nil
+	}
+	rawPath, name := MediaItemFilePath(it), it.FileName
+	mediaInfo := it.MediaInfo
+	// 文件夹型电影条目：FileName 是文件夹名，真正的视频文件在
+	// episodes[0]，直接拿文件夹路径去取直链会 500
+	if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
+		rawPath = MediaEpisodeFilePath(it, &eps[0])
+		name = eps[0].FileName
+		// 文件夹型电影若在首集上已有 media_info，优先使用集的
+		if eps[0].MediaInfo != "" {
+			mediaInfo = eps[0].MediaInfo
+		}
+	}
+	if progressItemID == 0 {
+		progressItemID = it.ID
+	}
+	return &embyPlayTarget{
+		Item: it, RawPath: rawPath, Container: embyExt(name),
+		Size: it.FileSize, Name: name, Duration: it.Duration,
+		MediaInfo: mediaInfo, ItemID: progressItemID,
+	}
+}
+
 func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 	id = l.origID(id)
 	switch {
@@ -60,24 +88,7 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		}
 		for i := range l.videos {
 			if l.videos[i].ID == uint(n) {
-				it := &l.videos[i]
-				rawPath, name := MediaItemFilePath(it), it.FileName
-				mediaInfo := it.MediaInfo
-				// 文件夹型电影条目：FileName 是文件夹名，真正的视频文件在
-				// episodes[0]，直接拿文件夹路径去取直链会 500
-				if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
-					rawPath = MediaEpisodeFilePath(it, &eps[0])
-					name = eps[0].FileName
-					// 文件夹型电影若在首集上已有 media_info，优先使用集的
-					if eps[0].MediaInfo != "" {
-						mediaInfo = eps[0].MediaInfo
-					}
-				}
-				return &embyPlayTarget{
-					Item: it, RawPath: rawPath, Container: embyExt(name),
-					Size: it.FileSize, Name: name, Duration: it.Duration,
-					MediaInfo: mediaInfo, ItemID: it.ID,
-				}, true
+				return playTargetForMovieItem(&l.videos[i], l.movieGroupRepresentativeItemID(l.videos[i].ID)), true
 			}
 		}
 	case strings.HasPrefix(id, "so-"):
@@ -109,18 +120,79 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 	return nil, false
 }
 
-// embyPlaybackInfo 返回直连播放信息
+// embyPlaybackInfo 返回直连播放信息。
+// 多版本电影返回全部版本（画质降序；请求指定 MediaSourceId 时该版本置顶），
+// 客户端默认选择第一个源播放。
 func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	target, ok := lib.playTarget(id)
 	if !ok {
 		embyNotFound(c)
 		return
 	}
-	source := buildEmbyMediaSource(c, id, target, true)
+	requestedSourceID := embyRequestedMediaSourceID(c)
+	sources := buildEmbySourcesForID(c, lib, id, target, requestedSourceID, true)
+	if len(sources) == 0 {
+		embyNotFound(c)
+		return
+	}
 	c.JSON(200, gin.H{
-		"MediaSources":  []embyMediaSource{source},
+		"MediaSources":  sources,
 		"PlaySessionId": fmt.Sprintf("openlist-%d-%d", target.ItemID, target.EpisodeNo),
 	})
+}
+
+// embyRequestedMediaSourceID 读取客户端请求中指定的 MediaSourceId（query 或 JSON body）。
+func embyRequestedMediaSourceID(c *gin.Context) string {
+	for key, values := range c.Request.URL.Query() {
+		if strings.EqualFold(key, "MediaSourceId") && len(values) > 0 {
+			if v := strings.TrimSpace(values[0]); v != "" {
+				return v
+			}
+		}
+	}
+	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead &&
+		strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "json") {
+		var body struct {
+			MediaSourceId string `json:"MediaSourceId"`
+		}
+		_ = c.ShouldBindJSON(&body)
+		if v := strings.TrimSpace(body.MediaSourceId); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// buildEmbySourcesForID 构造条目的全部媒体源：多版本电影按画质降序返回所有版本，
+// 单版本条目/剧集/歌曲保持原有单源行为（ID 不变）。
+func buildEmbySourcesForID(c *gin.Context, lib *embyLibrary, id string, target *embyPlayTarget, requestedSourceID string, discoverSubs bool) []embyMediaSource {
+	if lib != nil && target != nil && target.Episode == nil &&
+		target.Item != nil && target.Item.MediaType != model.MediaTypeMusic {
+		if strings.HasPrefix(lib.origID(id), "mv-") {
+			versions := lib.moviePlayVersions(target.Item.ID)
+			if len(versions) > 0 {
+				ordered := orderEmbyPlayVersions(lib, versions, requestedSourceID)
+				// 单版本：沿用请求 ID 与原始文件名，保持原有对外 ID 与行为不变
+				if len(ordered) == 1 {
+					return []embyMediaSource{buildEmbyMediaSource(c, id, ordered[0].Target, discoverSubs)}
+				}
+				out := make([]embyMediaSource, 0, len(ordered))
+				for _, v := range ordered {
+					// 多版本时每个版本的源 ID 用该版本条目自己的对外 ID，
+					// 客户端取流/取字幕时回传它即可定位到对应文件。
+					sourceID := v.SourceID
+					source := buildEmbyMediaSource(c, sourceID, v.Target, discoverSubs)
+					source.ItemId = id
+					if v.Label != "" {
+						source.Name = v.Label
+					}
+					out = append(out, source)
+				}
+				return out
+			}
+		}
+	}
+	return []embyMediaSource{buildEmbyMediaSource(c, id, target, discoverSubs)}
 }
 
 // buildEmbyMediaSource 构造直连媒体源。discoverSubs 为 true 时额外探测
@@ -207,6 +279,15 @@ func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, dis
 func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	lib := loadEmbyLibrary(user)
 	target, ok := lib.playTarget(id)
+	// 多版本条目：客户端可能用条目 ID 请求并在 query 里带 MediaSourceId，
+	// 优先按 MediaSourceId 解析到选中的版本。
+	if ok && target != nil && target.Episode == nil {
+		if requested := embyRequestedMediaSourceID(c); requested != "" {
+			if t, ok2 := lib.playTarget(requested); ok2 && t.Episode == nil && t.ItemID == target.ItemID {
+				target, ok = t, true
+			}
+		}
+	}
 	if !ok {
 		embyNotFound(c)
 		return
