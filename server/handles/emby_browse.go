@@ -1372,6 +1372,13 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 		embyNotFound(c)
 		return
 	}
+	// 可播放条目（电影/单集）在详情里带上媒体源：部分客户端（如 Yamby）
+	// 只看 item.MediaSources 是否非空来决定是否显示播放按钮，
+	// 不带的话详情页没有播放入口（PlaybackInfo 本身是正常的）。
+	if target, ok := lib.playTarget(id); ok {
+		item.MediaSources = []embyMediaSource{buildEmbyMediaSource(c, id, target, false)}
+		item.MediaSourceCount = 1
+	}
 	// 有歌词的歌曲在详情里也带上媒体源：客户端歌词面板读取
 	// item.MediaSources[0].DefaultSubtitleStreamIndex 来定位歌词轨
 	if item.Type == "Audio" {
