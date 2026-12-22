@@ -2281,48 +2281,18 @@ func seedContentOpener(seed *torrent.Seed, file torrent.SeedFile, ctx context.Co
 		ctx = context.Background()
 	}
 	return func() (model.FileStreamer, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := seedSourceHTTPClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("failed to download seed content: %w", err)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			resp.Body.Close()
-			return nil, fmt.Errorf("failed to download seed content: HTTP %d", resp.StatusCode)
-		}
-		// Content-Length is authoritative when present; fall back to the seed
-		// metadata. Reject up-front rather than streaming an oversized body.
-		size := resp.ContentLength
-		if size < 0 {
-			size = file.Size
-		}
-		if size > maxTorrentGenFileSize {
-			resp.Body.Close()
-			return nil, fmt.Errorf("seed content exceeds the size limit: %d", size)
-		}
-		if file.Size > 0 && resp.ContentLength >= 0 && resp.ContentLength != file.Size {
-			resp.Body.Close()
-			return nil, fmt.Errorf("seed content size mismatch: expected %d, got %d", file.Size, resp.ContentLength)
-		}
-
+		// Range-reader backed streamer: proof windows (128KiB prefix,
+		// signcheck segment) are fetched with HTTP Range requests instead of
+		// streaming the whole body through a prefix cache, which both wastes
+		// bandwidth on multi-GB files and breaks on large offsets.
 		obj := &model.Object{
 			Name:     stdpath.Base(file.Path),
-			Size:     size,
+			Size:     file.Size,
 			Modified: time.Now(),
 			IsFolder: false,
 		}
-		fs := &stream.FileStream{
-			Ctx:    ctx,
-			Obj:    obj,
-			Reader: io.LimitReader(resp.Body, maxTorrentGenFileSize),
-		}
-		// Keep the body alive for the lifetime of the streamer and expose range
-		// reads over an in-memory prefix so proof/hash windows can be re-read.
-		fs.Add(resp.Body)
-		return fs, nil
+		fs := &stream.FileStream{Ctx: ctx, Obj: obj}
+		return stream.NewSeekableStream(fs, &model.Link{URL: source, ContentLength: file.Size})
 	}
 }
 
