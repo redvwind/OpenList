@@ -2,6 +2,7 @@ package _115
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
@@ -14,6 +15,10 @@ const apiShareReceive = "https://115cdn.com/webapi/share/receive"
 // 需要登录态 cookie（本驱动即 cookie 挂载，如 /115-ops 的 alipaymini 槽位），
 // 零流量，不走 SHA1 秒传，也就没有二次校验问题。
 func (d *Pan115) ShareReceive(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error {
+	if cid == "" {
+		// 空 cid 会让 115 落到默认位置而非目标目录，绝不静默转存。
+		return fmt.Errorf("share receive: empty target cid")
+	}
 	if err := d.WaitLimit(ctx); err != nil {
 		return err
 	}
