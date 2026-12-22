@@ -304,6 +304,11 @@ type UpdateMediaItemReq struct {
 	TrackNumber *int    `json:"track_number"` // 曲目号
 	Duration    *int    `json:"duration"`     // 时长（秒）
 	ExternalID  *string `json:"external_id"`  // 外部 ID（tmdb:xxx / discogs:xxx）
+	// 语言/地区/手动标签
+	OriginalLanguage *string `json:"original_language"`
+	OriginCountries  *string `json:"origin_countries"`
+	SpokenLanguages  *string `json:"spoken_languages"`
+	ManualTags       *string `json:"manual_tags"`
 }
 
 // maxCoverFieldLen 封面字段上限：data URL 会把 base64 直接塞进数据库，
@@ -419,6 +424,10 @@ func UpdateMediaItemAdmin(c *gin.Context) {
 	setStr(&item.Publisher, req.Publisher)
 	setStr(&item.ISBN, req.ISBN)
 	setStr(&item.ExternalID, req.ExternalID)
+	setStr(&item.OriginalLanguage, req.OriginalLanguage)
+	setStr(&item.OriginCountries, req.OriginCountries)
+	setStr(&item.SpokenLanguages, req.SpokenLanguages)
+	setStr(&item.ManualTags, req.ManualTags)
 	if req.Rating != nil {
 		item.Rating = *req.Rating
 	}
@@ -880,6 +889,78 @@ func StartMediaScrape(c *gin.Context) {
 	common.SuccessResp(c)
 }
 
+// BackfillMediaMetadataReq 元数据回填请求
+type BackfillMediaMetadataReq struct {
+	MediaType model.MediaType `json:"media_type"`
+	ItemID    uint            `json:"item_id"` // 0 表示回填全部缺少语言/地区字段的视频条目
+}
+
+// BackfillMediaMetadata 按 ExternalID 中的 TMDB ID 回填语言/地区/语言列表，
+// 不访问存储，只请求 TMDB 详情接口。
+func BackfillMediaMetadata(c *gin.Context) {
+	var req BackfillMediaMetadataReq
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			common.ErrorResp(c, err, 400)
+			return
+		}
+	}
+	if req.MediaType == "" {
+		req.MediaType = model.MediaTypeVideo
+	}
+	tmdbKey := setting.GetStr(conf.MediaTMDBKey)
+	if strings.TrimSpace(tmdbKey) == "" {
+		common.ErrorStrResp(c, "TMDB API Key 未配置", 400)
+		return
+	}
+	tmdbAPIURL := setting.GetStr(conf.MediaTMDBAPIURL, "https://api.themoviedb.org")
+
+	var items []model.MediaItem
+	if req.ItemID > 0 {
+		item, err := db.GetMediaItemByID(req.ItemID)
+		if err != nil {
+			common.ErrorResp(c, err, 404)
+			return
+		}
+		if _, ok := scraper.ParseTMDBExternalID(item.ExternalID); !ok {
+			common.ErrorStrResp(c, "该条目没有 tmdb:xxx 形式的 ExternalID", 400)
+			return
+		}
+		items = append(items, *item)
+	} else {
+		all, err := db.ListAllMediaItems(req.MediaType)
+		if err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
+		for i := range all {
+			it := all[i]
+			if _, ok := scraper.ParseTMDBExternalID(it.ExternalID); !ok {
+				continue
+			}
+			if it.OriginalLanguage != "" && it.OriginCountries != "" && it.SpokenLanguages != "" {
+				continue
+			}
+			items = append(items, it)
+		}
+	}
+
+	go func() {
+		s := scraper.NewTMDBScraper(tmdbKey, tmdbAPIURL)
+		for i := range items {
+			item := &items[i]
+			if err := s.ScrapeVideoByTMDBID(item); err != nil {
+				log.Warnf("元数据回填失败 [id=%d, %s]: %v", item.ID, item.ExternalID, err)
+				continue
+			}
+			if err := db.UpdateMediaItem(item); err != nil {
+				log.Warnf("元数据回填保存失败 [id=%d]: %v", item.ID, err)
+			}
+		}
+	}()
+	common.SuccessResp(c, gin.H{"queued": len(items)})
+}
+
 func prepareMediaScrapeCandidate(original model.MediaItem, overwriteCover bool) (*model.MediaItem, bool) {
 	candidate := original
 	preserveCover := original.Cover != "" && !overwriteCover
@@ -906,7 +987,10 @@ func hasAnyScrapedField(item *model.MediaItem) bool {
 		item.Rating > 0 ||
 		item.Publisher != "" ||
 		item.ISBN != "" ||
-		item.ExternalID != ""
+		item.ExternalID != "" ||
+		item.OriginalLanguage != "" ||
+		item.OriginCountries != "" ||
+		item.SpokenLanguages != ""
 }
 
 // ==================== 公开API（前端媒体库浏览） ====================

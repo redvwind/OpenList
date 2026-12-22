@@ -250,6 +250,19 @@ func CreateOrUpdateMediaItem(item *model.MediaItem) error {
 	if item.MediaInfo == "" {
 		item.MediaInfo = existing.MediaInfo
 	}
+	// 语言/地区元数据来自 TMDB 刮削，手动标签由用户维护；重扫时一律保留
+	if item.OriginalLanguage == "" {
+		item.OriginalLanguage = existing.OriginalLanguage
+	}
+	if item.OriginCountries == "" {
+		item.OriginCountries = existing.OriginCountries
+	}
+	if item.SpokenLanguages == "" {
+		item.SpokenLanguages = existing.SpokenLanguages
+	}
+	if item.ManualTags == "" {
+		item.ManualTags = existing.ManualTags
+	}
 	// 逐集 media_info 同样来自探测而不是扫描：按 file_name 匹配新旧选集，
 	// 把旧集的 MediaInfo 复制到新集，新集已自带则不覆盖。
 	if item.Episodes != "" && existing.Episodes != "" && item.Episodes != existing.Episodes {
@@ -408,21 +421,24 @@ func ClearMediaScrapedData(mediaType model.MediaType) (int64, error) {
 		tx = tx.Where("media_type = ?", mediaType)
 	}
 	updates := map[string]interface{}{
-		"scraped_name": "",
-		"description":  "",
-		"cover":        "",
-		"release_date": "",
-		"rating":       0,
-		"genre":        "",
-		"authors":      "",
-		"plot":         "",
-		"reviews":      "",
-		"external_id":  "",
-		"album_artist": "",
-		"publisher":    "",
-		"isbn":         "",
-		"lyrics":       "",
-		"scraped_at":   nil,
+		"scraped_name":      "",
+		"description":       "",
+		"cover":             "",
+		"release_date":      "",
+		"rating":            0,
+		"genre":             "",
+		"authors":           "",
+		"plot":              "",
+		"reviews":           "",
+		"external_id":       "",
+		"original_language": "",
+		"origin_countries":  "",
+		"spoken_languages":  "",
+		"album_artist":      "",
+		"publisher":         "",
+		"isbn":              "",
+		"lyrics":            "",
+		"scraped_at":        nil,
 	}
 	result := tx.Updates(updates)
 	return result.RowsAffected, result.Error
