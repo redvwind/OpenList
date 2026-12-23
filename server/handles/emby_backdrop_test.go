@@ -68,7 +68,7 @@ func TestEmbyAnonImageStatus(t *testing.T) {
 	}{
 		{"", "", 404},         // 未刮削无封面：404 而非 401，避免客户端重试
 		{"", "anything", 404}, // 无图时 tag 无意义
-		{"abc123", "", 401},   // 有图无 tag：保持能力校验
+		{"abc123", "", 0},     // 有图无 tag：放行（爆米花详情头图不带 tag）
 		{"abc123", "wrong", 401},
 		{"abc123", "abc123", 0},
 	}
