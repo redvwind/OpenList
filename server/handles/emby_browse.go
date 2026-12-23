@@ -1804,6 +1804,7 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 	if item.Type == "Audio" {
 		if song, ok := lib.songByID(lib.origID(id)); ok && song.Lyrics != "" {
 			idx := 1
+			audioIdx := 0
 			item.MediaSources = []embyMediaSource{{
 				Protocol: "Http", Id: item.Id, ItemId: item.Id, Type: "Default",
 				SupportsDirectPlay: true, SupportsDirectStream: true,
@@ -1813,6 +1814,7 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 				},
 				MediaAttachments: []any{}, Formats: []string{},
 				RequiredHttpHeaders:        map[string]string{},
+				DefaultAudioStreamIndex:    &audioIdx,
 				DefaultSubtitleStreamIndex: &idx,
 			}}
 		}

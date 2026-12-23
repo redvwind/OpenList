@@ -11,9 +11,10 @@ import (
 // ==================== 多版本（电影）分组 / 画质排序 ====================
 //
 // 同一媒体库内，具有相同 TMDB ExternalID（tmdb:<id>）的电影条目视为同一标题的
-// 多个版本（例如 2160p DV + 1080p SDR 兜底）。列表、计数、搜索/首页只展示画质最高
-// 的代表版本；详情与 PlaybackInfo 返回全部版本并按画质降序排列，客户端默认播放
-// 第一个（最高画质），也可以通过 MediaSourceId 选择其他版本。
+// 多个版本（例如 2160p DV + 1080p SDR 兜底）。列表、计数、搜索/首页只展示
+// 可播版本中画质最高的代表版本（ISO 原盘镜像排在所有可播版本之后）；详情与
+// PlaybackInfo 返回全部版本并按此顺序排列，客户端默认播放第一个，也可以
+// 通过 MediaSourceId 选择其他版本。
 //
 // 只按 TMDB ExternalID 合并，不按标题/年份猜测合并，避免同名影片被误合并。
 // ExternalID 为空或非 tmdb:<数字> 形式的条目各自独立，绝不会被合并。
@@ -53,18 +54,35 @@ func embyMovieVersionKey(it *model.MediaItem, lib string) string {
 	return fmt.Sprintf("item:%d", it.ID)
 }
 
-// embyQualityScore 是版本画质排序依据：分辨率（高 → 宽）优先，其次 HDR/DV，
-// 再按码率、文件大小兜底。
+// embyQualityScore 是版本画质排序依据：可播格式优先（ISO/BDMV 原盘镜像
+// 在 Moonfin/Yamby 等客户端无法通过 HTTP 直链播放，只能作存档版本排在
+// 可播版本之后），其次分辨率（高 → 宽）、HDR/DV，再按码率、文件大小兜底。
 type embyQualityScore struct {
-	Height  int
-	Width   int
-	HDR     int // 0=SDR, 1=HDR, 2=DV
-	Bitrate int
-	Size    int64
+	Playable int // 1=可直接播放的容器，0=ISO 等原盘镜像
+	Height   int
+	Width    int
+	HDR      int // 0=SDR, 1=HDR, 2=DV
+	Bitrate  int
+	Size     int64
+}
+
+// embyIsDiscImage 判断文件名是否为原盘镜像（ISO/IMG 等），这类容器无法
+// 通过 HTTP 直链在常见 Emby/Jellyfin 客户端播放。
+func embyIsDiscImage(fileName string) bool {
+	name := strings.ToLower(strings.TrimSpace(fileName))
+	for _, ext := range []string{".iso", ".img", ".nrg", ".mdf"} {
+		if strings.HasSuffix(name, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // compare 返回 a 相对 b 的画质高低：>0 表示 a 更好，<0 表示 a 更差。
 func (a embyQualityScore) compare(b embyQualityScore) int {
+	if a.Playable != b.Playable {
+		return a.Playable - b.Playable
+	}
 	if a.Height != b.Height {
 		return a.Height - b.Height
 	}
@@ -140,6 +158,9 @@ func embyResolutionFromName(fileName string) (width, height int) {
 // HDR/DV 判定复用 deriveQualityTags，保证与标签推导一致。
 func embyVersionQuality(mediaInfo, fileName string, fileSize int64) embyQualityScore {
 	var score embyQualityScore
+	if !embyIsDiscImage(fileName) {
+		score.Playable = 1
+	}
 	var fallbackVideoBitrate int
 	if info, ok := parseEmbyMediaInfo(mediaInfo); ok {
 		score.Bitrate = info.Bitrate
@@ -217,6 +238,9 @@ func embyVersionLabel(mediaInfo, fileName string) string {
 		parts = append(parts, "DV")
 	case 1:
 		parts = append(parts, "HDR")
+	}
+	if embyIsDiscImage(fileName) {
+		parts = append(parts, "ISO原盘")
 	}
 	if len(parts) == 0 {
 		return ""
