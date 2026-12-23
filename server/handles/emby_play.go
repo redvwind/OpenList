@@ -348,13 +348,14 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		guest, err := op.GetGuest()
 		if err == nil && !guest.Disabled {
 			lib = loadEmbyLibrary(guest)
-		} else if c.Query("tag") != "" {
+		} else {
+			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
+			// Primary URL 请求。此时返回 401 会被部分客户端当成鉴权
+			// 失败反复重试（实测同一条目 32 次）；无图应返回 404。
+			// 有图时仍要求正确 tag，不放宽封面暴露面。
 			anonTagOnly = true
 			probe := &model.User{BasePath: "/"}
 			lib = loadEmbyLibrary(probe)
-		} else {
-			embyUnauthorized(c)
-			return
 		}
 	} else {
 		embyUnauthorized(c)
@@ -421,12 +422,32 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
 			want = embyBackdropTag(mediaItem)
 		}
-		if want == "" || subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(want)) != 1 {
+		switch embyAnonImageStatus(want, c.Query("tag")) {
+		case 404:
+			// 无图是确定性结果：短负缓存抑制客户端在列表滚动时
+			// 对同一无封面条目反复请求；刮削完成后最多延迟 2 分钟。
+			c.Header("Cache-Control", "public, max-age=120")
+			c.Status(404)
+			return
+		case 401:
 			embyUnauthorized(c)
 			return
 		}
 	}
 	serveEmbyImage(c, mediaItem, embyImageTypeFromSegs(segs))
+}
+
+// embyAnonImageStatus 决定匿名图片请求的结果：0=放行，404=条目无图，
+// 401=有图但 tag 缺失/不正确。无图必须与鉴权失败区分，否则部分
+// 客户端会对 401 无限重试，放大列表页请求量。
+func embyAnonImageStatus(wantTag, gotTag string) int {
+	if wantTag == "" {
+		return 404
+	}
+	if subtle.ConstantTimeCompare([]byte(gotTag), []byte(wantTag)) != 1 {
+		return 401
+	}
+	return 0
 }
 
 // embyImageTypeFromSegs 从 /Items/{id}/Images/{type} 路径中取图片类型，默认 Primary
@@ -471,6 +492,7 @@ func serveEmbyImage(c *gin.Context, item *model.MediaItem, imageType string) {
 		}
 	}
 	if cover == "" {
+		c.Header("Cache-Control", "public, max-age=120")
 		c.Status(404)
 		return
 	}
