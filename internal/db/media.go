@@ -186,6 +186,63 @@ func GetMediaItemByID(id uint) (*model.MediaItem, error) {
 	return &item, err
 }
 
+// mediaItemImageColumns 是图片接口所需的轻量列投影：不取
+// episodes/media_info/plot 等大字段，单行查询与索引构建都走它。
+const mediaItemImageColumns = "id, media_type, scan_path_id, folder_path, file_name, " +
+	"album_name, album_artist, authors, scraped_name, is_folder, video_type, season, episode, genre, " +
+	"hidden, cover, backdrop, updated_at"
+
+// GetMediaItemImageByID 按 ID 单行查询图片所需字段（Emby 图片接口热路径）。
+func GetMediaItemImageByID(id uint) (*model.MediaItem, error) {
+	var item model.MediaItem
+	err := db.Select(mediaItemImageColumns).First(&item, id).Error
+	return &item, err
+}
+
+// ListMediaItemImageIndex 列出全部条目的轻量图片索引列（按 id 升序），
+// 供 Emby 外部 ID / 聚合 key 到代表条目的进程内索引构建；不含大字段。
+func ListMediaItemImageIndex() ([]model.MediaItem, error) {
+	var items []model.MediaItem
+	err := db.Model(&model.MediaItem{}).
+		Select(mediaItemImageColumns).
+		Order("id asc").
+		Find(&items).Error
+	return items, err
+}
+
+// ListMediaItemEpisodesIndex 只取 id + episodes 两列，供 Emby 单集外部
+// ID 映射构建；episodes 为空的条目不返回。
+func ListMediaItemEpisodesIndex() ([]model.MediaItem, error) {
+	var items []model.MediaItem
+	err := db.Model(&model.MediaItem{}).
+		Select("id, episodes").
+		Where("episodes <> ''").
+		Order("id asc").
+		Find(&items).Error
+	return items, err
+}
+
+// MediaItemsVersion 返回条目总数与最大 updated_at，作为进程内图片
+// 缓存的失效指纹：扫描新增、刮削/编辑更新、删除都会改变它。
+func MediaItemsVersion() (int64, string, error) {
+	// MAX(updated_at) 在 SQLite 返回字符串、MySQL 返回时间，统一按
+	// 字符串扫描作指纹，不做时间解析。
+	var row struct {
+		Count     int64
+		MaxUpdate *string
+	}
+	err := db.Model(&model.MediaItem{}).
+		Select("COUNT(*) AS count, MAX(updated_at) AS max_update").
+		Scan(&row).Error
+	if err != nil {
+		return 0, "", err
+	}
+	if row.MaxUpdate == nil {
+		return row.Count, "", nil
+	}
+	return row.Count, *row.MaxUpdate, nil
+}
+
 // GetMediaItemByFolderPath 按文件夹路径获取媒体条目（用于合并模式）
 func GetMediaItemByFolderPath(folderPath string) (*model.MediaItem, error) {
 	var item model.MediaItem
