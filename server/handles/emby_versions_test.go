@@ -71,6 +71,19 @@ func TestEmbyVersionQualityOrdering(t *testing.T) {
 	if got := embyVersionLabel(mk(1920, 1080, "", false, 100), "a.mkv"); got != "1080p" {
 		t.Errorf("label = %q, want 1080p", got)
 	}
+	// ISO 原盘镜像在常见客户端无法直链播放：即使分辨率/体积占优，
+	// 也必须排在可播版本之后，避免成为默认播放版本。
+	iso2160 := embyVersionQuality("", "Movie.2160p.DV.iso", 90<<30)
+	if !u1080.betterThan(iso2160) {
+		t.Errorf("playable 1080p mkv should beat 2160p ISO: %+v vs %+v", u1080, iso2160)
+	}
+	iso1080 := embyVersionQuality("", "Movie.1080p.ISO", 40<<30)
+	if !iso2160.betterThan(iso1080) {
+		t.Errorf("among ISO versions higher resolution should still win")
+	}
+	if got := embyVersionLabel("", "Movie.2160p.iso"); got != "2160p ISO原盘" {
+		t.Errorf("iso label = %q, want %q", got, "2160p ISO原盘")
+	}
 }
 
 func setupEmbyMultiVersionTest(t *testing.T) (*model.User, []model.MediaItem) {
