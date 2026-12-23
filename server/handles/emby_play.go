@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	share115 "github.com/OpenListTeam/OpenList/v4/drivers/115_share"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -123,6 +124,8 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 // embyPlaybackInfo 返回直连播放信息。
 // 多版本电影返回全部版本（画质降序；请求指定 MediaSourceId 时该版本置顶），
 // 客户端默认选择第一个源播放。
+// 注意：PlaybackInfo 不触发 115 Share 的 lazy receive（客户端会反复请求此接口）；
+// 转存只在取流 embyStream 时按需执行。
 func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	target, ok := lib.playTarget(id)
 	if !ok {
@@ -295,8 +298,22 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		embyNotFound(c)
 		return
 	}
-	if storage, err := fs.GetStorage(target.RawPath, &fs.GetStoragesArgs{}); err == nil && !common.ShouldProxy(storage, stdpath.Base(target.RawPath)) {
-		if link, _, err := fs.Link(c.Request.Context(), target.RawPath, model.LinkArgs{
+	playPath := target.RawPath
+	// 115 Share 挂载只支持列表，直链会 50029；取流前先 lazy receive 到 115 Open 网盘，
+	// 再用落盘路径走原有直链逻辑。PlaybackInfo 不触发此逻辑。
+	if storage, _, err := op.GetStorageAndActualPath(target.RawPath); err == nil {
+		if share, isShare := storage.(*share115.Pan115Share); isShare {
+			receivedPath, err := ensureEmbyLazyReceive(c.Request.Context(), target.RawPath, share)
+			if err != nil {
+				// 转存/落盘失败直接返回明确错误，不回落到分享直链（必 50029）。
+				c.JSON(http.StatusBadGateway, gin.H{"Error": err.Error()})
+				return
+			}
+			playPath = receivedPath
+		}
+	}
+	if storage, err := fs.GetStorage(playPath, &fs.GetStoragesArgs{}); err == nil && !common.ShouldProxy(storage, stdpath.Base(playPath)) {
+		if link, _, err := fs.Link(c.Request.Context(), playPath, model.LinkArgs{
 			IP:       c.ClientIP(),
 			Header:   c.Request.Header,
 			Redirect: true,
@@ -308,7 +325,7 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 			return
 		}
 	}
-	c.Redirect(http.StatusFound, SignedStreamURL(c, target.RawPath))
+	c.Redirect(http.StatusFound, SignedStreamURL(c, playPath))
 }
 
 // ==================== 图片 ====================
