@@ -1,0 +1,207 @@
+package handles
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+)
+
+func TestLazyReceiveTargetPath(t *testing.T) {
+	const mount = "/115/MuseMedia/_share-pilot"
+	cases := []struct {
+		name      string
+		shareCode string
+		rawPath   string
+		want      string
+	}{
+		{
+			name:      "nested",
+			shareCode: "abc123",
+			rawPath:   "/115/MuseMedia/_share-pilot/电影/2024/片名.mkv",
+			want:      "/115/MuseMedia/_Inbox/lazy-receive/abc123/电影/2024/片名.mkv",
+		},
+		{
+			name:      "root file",
+			shareCode: "abc123",
+			rawPath:   "/115/MuseMedia/_share-pilot/movie.mkv",
+			want:      "/115/MuseMedia/_Inbox/lazy-receive/abc123/movie.mkv",
+		},
+		{
+			name:      "special chars preserved",
+			shareCode: "abc123",
+			rawPath:   "/115/MuseMedia/_share-pilot/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
+			want:      "/115/MuseMedia/_Inbox/lazy-receive/abc123/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := lazyReceiveTargetPath(mount, tc.shareCode, tc.rawPath)
+			if err != nil {
+				t.Fatalf("lazyReceiveTargetPath() error = %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("lazyReceiveTargetPath() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if _, err := lazyReceiveTargetPath(mount, "abc123", "/115/Other/file.mkv"); err == nil {
+		t.Errorf("lazyReceiveTargetPath() outside mount: want error, got nil")
+	}
+	if _, err := lazyReceiveTargetPath(mount, "", mount+"/file.mkv"); err == nil {
+		t.Errorf("lazyReceiveTargetPath() empty shareCode: want error, got nil")
+	}
+}
+
+func testLazyReceiveDeps(received *atomic.Bool, receiveCalls *atomic.Int32, receiveErr error) lazyReceiveDeps {
+	return lazyReceiveDeps{
+		getExisting: func(ctx context.Context, path string) (model.Obj, error) {
+			if received.Load() {
+				return &model.Object{ID: "dst", Name: "file.mkv", Size: 100}, nil
+			}
+			return nil, errors.New("not found")
+		},
+		getSource: func(ctx context.Context, rawPath string) (model.Obj, error) {
+			return &model.Object{ID: "src-fid", Name: "file.mkv", Size: 100}, nil
+		},
+		makeDir: func(ctx context.Context, path string) error { return nil },
+		resolveTarget: func(ctx context.Context, path string) (model.Obj, error) {
+			return &model.Object{ID: "cid", Name: "lazy-receive", IsFolder: true}, nil
+		},
+		shareReceive: func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error {
+			receiveCalls.Add(1)
+			if receiveErr != nil {
+				return receiveErr
+			}
+			received.Store(true)
+			return nil
+		},
+		pollInterval: time.Millisecond,
+		pollTimeout:  time.Second,
+	}
+}
+
+func TestLazyReceiveFileConcurrentDedupe(t *testing.T) {
+	const mount = "/115/MuseMedia/_share-pilot"
+	rawPath := mount + "/dir/file.mkv"
+	want := "/115/MuseMedia/_Inbox/lazy-receive/cc1/dir/file.mkv"
+
+	var received atomic.Bool
+	var receiveCalls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	deps.shareReceive = func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error {
+		receiveCalls.Add(1)
+		close(started)
+		<-release
+		received.Store(true)
+		return nil
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	results := make(chan string, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc1", "rc", deps)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- got
+		}()
+	}
+
+	<-started
+	// 给其余 goroutine 时间进入同一 singleflight 等待队列。
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	close(results)
+
+	for err := range errs {
+		t.Fatalf("lazyReceiveFile() error = %v", err)
+	}
+	count := 0
+	for got := range results {
+		count++
+		if got != want {
+			t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
+		}
+	}
+	if count != workers {
+		t.Errorf("got %d results, want %d", count, workers)
+	}
+	if got := receiveCalls.Load(); got != 1 {
+		t.Errorf("shareReceive called %d times, want 1", got)
+	}
+}
+
+func TestLazyReceiveFileFailureNotCached(t *testing.T) {
+	const mount = "/115/MuseMedia/_share-pilot"
+	rawPath := mount + "/dir/file.mkv"
+
+	var received atomic.Bool
+	var receiveCalls atomic.Int32
+	firstErr := errors.New("boom")
+	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	deps.shareReceive = func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error {
+		if receiveCalls.Add(1) == 1 {
+			return firstErr
+		}
+		received.Store(true)
+		return nil
+	}
+
+	if _, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc2", "rc", deps); err == nil {
+		t.Fatalf("first lazyReceiveFile() error = nil, want failure")
+	}
+	if got := receiveCalls.Load(); got != 1 {
+		t.Fatalf("shareReceive called %d times after failure, want 1 (no retry within one call)", got)
+	}
+
+	// 第二次调用应重新尝试 receive，而不是复用上一次失败结果。
+	got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc2", "rc", deps)
+	if err != nil {
+		t.Fatalf("second lazyReceiveFile() error = %v, want success", err)
+	}
+	want := "/115/MuseMedia/_Inbox/lazy-receive/cc2/dir/file.mkv"
+	if got != want {
+		t.Errorf("second lazyReceiveFile() = %q, want %q", got, want)
+	}
+	if got := receiveCalls.Load(); got != 2 {
+		t.Errorf("shareReceive called %d times after retry, want 2", got)
+	}
+}
+
+func TestLazyReceiveFileReusesExisting(t *testing.T) {
+	const mount = "/115/MuseMedia/_share-pilot"
+	rawPath := mount + "/dir/file.mkv"
+	want := "/115/MuseMedia/_Inbox/lazy-receive/cc3/dir/file.mkv"
+
+	var received atomic.Bool
+	received.Store(true)
+	var receiveCalls atomic.Int32
+	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+
+	got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc3", "rc", deps)
+	if err != nil {
+		t.Fatalf("lazyReceiveFile() error = %v", err)
+	}
+	if got != want {
+		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
+	}
+	if n := receiveCalls.Load(); n != 0 {
+		t.Errorf("shareReceive called %d times for existing target, want 0", n)
+	}
+}
