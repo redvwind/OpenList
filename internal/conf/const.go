@@ -199,6 +199,8 @@ const (
 	MediaEmbyEnabled           = "media_emby_enabled"                 // Emby 兼容 API 开关
 	MediaEmbyHidePublicUsers   = "media_emby_hide_public_users"       // Emby /Users/Public 隐藏用户列表（默认关闭）
 	MediaEmbyDisableAdminLogin = "media_emby_disable_admin_login"     // Emby 禁止 admin 账号认证（默认关闭）
+	MediaLazyReceiveBase       = "media_lazy_receive_base"            // Emby lazy receive 落盘根目录（位于 115 Open 挂载下）
+	Media115OpsMount           = "media_115_ops_mount"                // 115 cookie 挂载路径（原生转存与秒传使用）
 	MediaSubsonicEnabled       = "media_subsonic_enabled"             // OpenSubsonic API 开关
 	MediaSubsonicProxyStream   = "media_subsonic_proxy_stream"        // Subsonic 播放是否强制代理（兼容不跟随 302 的客户端）
 	MediaSubsonicAllowPwd      = "media_subsonic_allow_password_auth" // Subsonic 是否允许 u+p 使用 OpenList 登录密码认证（默认关闭）

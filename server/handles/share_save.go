@@ -11,20 +11,47 @@ import (
 	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
 	"github.com/OpenListTeam/OpenList/v4/drivers/115_open"
 	"github.com/OpenListTeam/OpenList/v4/drivers/quark_uc"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
 	"github.com/gin-gonic/gin"
 )
 
+const defaultMedia115OpsMount = "/115-ops"
+
+// media115OpsMountPath 返回配置的 115 cookie 挂载路径（规范化 VFS 路径）。
+func media115OpsMountPath() string {
+	mount := strings.TrimSpace(setting.GetStr(conf.Media115OpsMount, defaultMedia115OpsMount))
+	if mount == "" {
+		mount = defaultMedia115OpsMount
+	}
+	return utils.FixAndCleanPath(mount)
+}
+
+// media115OpsStorage 取得 115 cookie 挂载对应的 115 Cloud 驱动实例。
+func media115OpsStorage() (*_115.Pan115, error) {
+	mount := media115OpsMountPath()
+	storage, err := op.GetStorageByMountPath(mount)
+	if err != nil {
+		return nil, err
+	}
+	ops, ok := storage.(*_115.Pan115)
+	if !ok {
+		return nil, fmt.Errorf("%s storage is not 115 Cloud driver", mount)
+	}
+	return ops, nil
+}
+
 type shareSaveReq struct {
 	Type       string `json:"type"` // 115 | quark
 	URL        string `json:"url"`
 	Password   string `json:"password"`
-	TargetPath string `json:"target_path"` // 如 /115/Media/_Inbox 或 /quark/...
+	TargetPath string `json:"target_path"` // 如 /115/_Inbox 或 /quark/...
 }
 
 var (
@@ -33,8 +60,8 @@ var (
 )
 
 // ShareSave 管理员接口：把 115/夸克分享转存到自己网盘。
-// 115 优先走 /115-ops cookie 挂载的原生 share/receive（零流量、无二次校验），
-// 无该挂载时回退 SHA1 秒传；夸克走原生 save 转存。
+// 115 优先走配置的 115 cookie 挂载（media_115_ops_mount，默认 /115-ops）的原生
+// share/receive（零流量、无二次校验），无该挂载时回退 SHA1 秒传；夸克走原生 save 转存。
 func ShareSave(c *gin.Context) {
 	var req shareSaveReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -66,7 +93,7 @@ func ShareSave(c *gin.Context) {
 		}
 		saved, failed, err := receive115Share(ctx, m[1], pass, req.TargetPath, target.GetID())
 		if err != nil {
-			// 原生转存不可用（无 /115-ops 挂载等）时回退 SHA1 秒传；
+			// 原生转存不可用（无 115 ops 挂载等）时回退 SHA1 秒传；
 			// 已部分转存成功则不回退，避免重复。
 			if len(saved) > 0 {
 				common.SuccessResp(c, gin.H{"saved": saved, "failed": append(failed, err.Error())})
@@ -124,8 +151,9 @@ func checkShareSaveTargetPath(typ, targetPath string) error {
 			return nil
 		}
 	case "115":
+		opsMount := media115OpsMountPath()
 		if p == "/115" || strings.HasPrefix(p, "/115/") ||
-			p == "/115-ops" || strings.HasPrefix(p, "/115-ops/") {
+			p == opsMount || strings.HasPrefix(p, opsMount+"/") {
 			return nil
 		}
 	default:
@@ -158,19 +186,14 @@ func resolveShareSaveTarget(ctx context.Context, targetPath string) (model.Obj, 
 	return target, nil
 }
 
-// receive115Share 用 /115-ops cookie 挂载原生转存分享顶层条目到目标目录。
-// 顶层目录整目录转存，115 服务端保留内部结构；分批提交避免单次 file_id 过多。
+// receive115Share 用配置的 115 cookie 挂载原生转存分享顶层条目到目标目录。
+// 顶层目录整目录转存，115 服务端保留内部结构；先分页列出顶层条目名用于回报结果。
 func receive115Share(ctx context.Context, shareCode, receiveCode, targetPath, targetID string) (saved, failed []string, err error) {
-	storage, err := op.GetStorageByMountPath("/115-ops")
+	ops, err := media115OpsStorage()
 	if err != nil {
 		return nil, nil, err
 	}
-	ops, ok := storage.(*_115.Pan115)
-	if !ok {
-		return nil, nil, fmt.Errorf("/115-ops storage is not 115 Cloud driver")
-	}
 	client := driver115.New()
-	var ids []string
 	var names []string
 	offset := 0
 	for {
@@ -180,11 +203,6 @@ func receive115Share(ctx context.Context, shareCode, receiveCode, targetPath, ta
 			return saved, failed, err
 		}
 		for _, f := range resp.Data.List {
-			id := f.FileID
-			if f.IsFile == 0 {
-				id = string(f.CategoryID)
-			}
-			ids = append(ids, id)
 			names = append(names, f.FileName)
 		}
 		offset += len(resp.Data.List)
@@ -192,11 +210,10 @@ func receive115Share(ctx context.Context, shareCode, receiveCode, targetPath, ta
 			break
 		}
 	}
-	if len(ids) == 0 {
+	if len(names) == 0 {
 		return nil, nil, fmt.Errorf("share is empty")
 	}
-	// 整分享转存（不带 file_id，mediary-scout 实测形态）；ids 仅用于确认非空。
-	_ = ids
+	// 整分享转存（不带 file_id）；names 仅用于确认非空并回报转存条目。
 	if err := ops.ShareReceive(ctx, shareCode, receiveCode, nil, targetID); err != nil {
 		return saved, failed, fmt.Errorf("share/receive: %w", err)
 	}
