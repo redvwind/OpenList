@@ -300,12 +300,29 @@ func TestEmbyCompleteAuthDeviceInfoFallback(t *testing.T) {
 	}
 	var resp struct {
 		AccessToken string
+		ServerId    string
+		SessionInfo *struct {
+			Id         string
+			UserId     string
+			Client     string
+			DeviceId   string
+			PlayState  map[string]any
+			Capability map[string]any `json:"Capabilities"`
+		}
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	if resp.AccessToken == "" {
 		t.Fatal("missing AccessToken")
+	}
+	// 真实 Emby 的 AuthenticationResult 固定含 SessionInfo，
+	// 缺失会让严格解析的客户端（如网易爆米花）把登录当连接错误。
+	if resp.SessionInfo == nil || resp.SessionInfo.Id == "" ||
+		resp.SessionInfo.UserId == "" || resp.SessionInfo.Client != "Moonfin" ||
+		resp.SessionInfo.DeviceId != "moonfin-device" ||
+		resp.SessionInfo.PlayState == nil || resp.SessionInfo.Capability == nil {
+		t.Fatalf("missing/incomplete SessionInfo: %s", w.Body.String())
 	}
 	dev, err := db.GetEmbyDeviceByTokenHash(media.HashToken(resp.AccessToken))
 	if err != nil {
@@ -339,5 +356,28 @@ func TestEmbyCompleteAuthDeviceInfoFallback(t *testing.T) {
 	}
 	if dev.DeviceID != "jf-device" || dev.Client != "Jellyfin" {
 		t.Fatalf("X-Emby-Authorization should take priority: %+v", dev)
+	}
+
+	// 网易爆米花 Filmly 把设备信息放在独立 X-Emby-* 头/query 里
+	c, w = newEmbyTestContext(http.MethodPost,
+		"/Users/AuthenticateByName?X-Emby-Client=Filmly+Android",
+		`{"Username":"alice","Pw":"userpass"}`, "192.0.2.52:1234")
+	c.Request.Header.Set("X-Emby-Device-Name", "Pixel")
+	c.Request.Header.Set("X-Emby-Device-Id", "filmly-device")
+	c.Request.Header.Set("X-Emby-Client-Version", "2.12.16")
+	embyAuthenticateByName(c)
+	if w.Code != 200 {
+		t.Fatalf("AuthenticateByName status = %d, body=%s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	dev, err = db.GetEmbyDeviceByTokenHash(media.HashToken(resp.AccessToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.DeviceID != "filmly-device" || dev.DeviceName != "Pixel" ||
+		dev.Client != "Filmly Android" || dev.Version != "2.12.16" {
+		t.Fatalf("device info not parsed from X-Emby-* headers: %+v", dev)
 	}
 }
