@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/OpenListTeam/OpenList/v4/drivers/local"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
@@ -293,6 +294,145 @@ func TestEmbySubtitleStreamExternal(t *testing.T) {
 	embySubtitleStream(c4, user, id)
 	if w4.Code != http.StatusNotFound {
 		t.Fatalf("out of range status = %d, want 404", w4.Code)
+	}
+}
+
+// isolateSubtitleCache 为单个测试替换进程级字幕缓存与探测函数，并在结束时恢复。
+func isolateSubtitleCache(t *testing.T) *externalSubtitleCache {
+	t.Helper()
+	oldCache := processExternalSubtitleCache
+	oldProbe := probeExternalSubtitles
+	cache := newExternalSubtitleCache(defaultExternalSubtitleCacheTTL)
+	processExternalSubtitleCache = cache
+	t.Cleanup(func() {
+		processExternalSubtitleCache = oldCache
+		probeExternalSubtitles = oldProbe
+	})
+	return cache
+}
+
+func TestEmbyListMetadataDoesNotProbeSubtitles(t *testing.T) {
+	isolateSubtitleCache(t)
+	probes := 0
+	probeExternalSubtitles = func(context.Context, string) ([]externalSubtitle, error) {
+		probes++
+		return []externalSubtitle{{FileName: "film.chi.srt", Ext: "srt", Language: "chi", DisplayTitle: "简体中文"}}, nil
+	}
+	lib := &embyLibrary{}
+	item := &model.MediaItem{
+		MediaType:  model.MediaTypeVideo,
+		FolderPath: "/movies",
+		FileName:   "film.mkv",
+		MediaInfo:  `{"size":5,"duration":100,"streams":[{"type":"Video","codec":"h264"}]}`,
+	}
+
+	// 列表构造路径（movieItem / seriesItem）只读缓存，不触发探测
+	e := lib.movieItem(item)
+	if probes != 0 {
+		t.Fatalf("movieItem triggered %d probes, want 0", probes)
+	}
+	if embyTestHasTag(e.Tags, embyTagSubtitleChinese) {
+		t.Fatalf("unexpected 中文字幕 tag on cache miss: %v", e.Tags)
+	}
+	_ = lib.seriesItem(&embySeries{Key: "k", Name: "Series", Items: []model.MediaItem{*item}})
+	if probes != 0 {
+		t.Fatalf("seriesItem triggered %d probes, want 0", probes)
+	}
+	if subs := lib.externalSubtitlesFor(MediaItemFilePath(item)); len(subs) != 0 {
+		t.Fatalf("cache miss returned subs: %+v", subs)
+	}
+	if probes != 0 {
+		t.Fatalf("externalSubtitlesFor triggered %d probes, want 0", probes)
+	}
+}
+
+func TestExternalSubtitleCacheTTLAndNegativeCache(t *testing.T) {
+	cache := isolateSubtitleCache(t)
+	now := time.Unix(1_700_000_000, 0)
+	cache.now = func() time.Time { return now }
+
+	probes := 0
+	var nextSubs []externalSubtitle
+	probeExternalSubtitles = func(context.Context, string) ([]externalSubtitle, error) {
+		probes++
+		return nextSubs, nil
+	}
+	rawPath := "/movies/film.mkv"
+
+	// 空结果写入负缓存，重复探测命中缓存不再调用 fs.List
+	if subs := discoverExternalSubtitles(context.Background(), rawPath); len(subs) != 0 {
+		t.Fatalf("first discover subs = %+v, want empty", subs)
+	}
+	if probes != 1 {
+		t.Fatalf("probes = %d, want 1", probes)
+	}
+	if subs, ok := cachedExternalSubtitles(rawPath); !ok || len(subs) != 0 {
+		t.Fatalf("negative cache lookup = (%+v, %v), want (empty, true)", subs, ok)
+	}
+	if subs := discoverExternalSubtitles(context.Background(), rawPath); len(subs) != 0 {
+		t.Fatalf("cached discover subs = %+v, want empty", subs)
+	}
+	if probes != 1 {
+		t.Fatalf("negative cache miss, probes = %d, want 1", probes)
+	}
+
+	// TTL 过期后缓存失效；列表只读路径仍未命中且不触发探测
+	now = now.Add(defaultExternalSubtitleCacheTTL + time.Second)
+	if subs, ok := cachedExternalSubtitles(rawPath); ok || subs != nil {
+		t.Fatalf("expired cache lookup = (%+v, %v), want (nil, false)", subs, ok)
+	}
+	if probes != 1 {
+		t.Fatalf("list cache read triggered probe, probes = %d, want 1", probes)
+	}
+
+	// 过期后详情探测重新执行并回填结果
+	nextSubs = []externalSubtitle{{FileName: "film.chi.srt", Ext: "srt", Language: "chi", DisplayTitle: "简体中文"}}
+	subs := discoverExternalSubtitles(context.Background(), rawPath)
+	if probes != 2 || len(subs) != 1 || subs[0].Language != "chi" {
+		t.Fatalf("after expiry probes=%d subs=%+v, want probes=2 chi subtitle", probes, subs)
+	}
+	if cached, ok := cachedExternalSubtitles(rawPath); !ok || len(cached) != 1 {
+		t.Fatalf("refilled cache = (%+v, %v), want 1 subtitle", cached, ok)
+	}
+}
+
+func TestEmbyDetailProbeBackfillsListSubtitleTag(t *testing.T) {
+	isolateSubtitleCache(t)
+	probes := 0
+	probeExternalSubtitles = func(context.Context, string) ([]externalSubtitle, error) {
+		probes++
+		return []externalSubtitle{{FileName: "film.chi.srt", Ext: "srt", Language: "chi", DisplayTitle: "简体中文"}}, nil
+	}
+	lib := &embyLibrary{}
+	item := &model.MediaItem{
+		MediaType:  model.MediaTypeVideo,
+		FolderPath: "/movies",
+		FileName:   "film.mkv",
+		MediaInfo:  `{"size":5,"duration":100,"streams":[{"type":"Video","codec":"h264"}]}`,
+	}
+	rawPath := MediaItemFilePath(item)
+
+	// 列表先于详情：未命中不探测，暂无中文字幕标签
+	before := lib.movieItem(item)
+	if probes != 0 || embyTestHasTag(before.Tags, embyTagSubtitleChinese) {
+		t.Fatalf("before detail probes=%d tags=%v", probes, before.Tags)
+	}
+
+	// 详情/播放路径探测并回填进程级缓存
+	if subs := discoverExternalSubtitles(context.Background(), rawPath); len(subs) != 1 {
+		t.Fatalf("detail discover subs = %+v, want 1", subs)
+	}
+	if probes != 1 {
+		t.Fatalf("detail probes = %d, want 1", probes)
+	}
+
+	// 之后列表复用缓存，带中文字幕标签且不再探测
+	after := lib.movieItem(item)
+	if probes != 1 {
+		t.Fatalf("list after backfill triggered probes=%d, want 1", probes)
+	}
+	if !embyTestHasTag(after.Tags, embyTagSubtitleChinese) {
+		t.Fatalf("list after backfill tags = %v, want 中文字幕", after.Tags)
 	}
 }
 

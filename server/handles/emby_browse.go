@@ -1,7 +1,6 @@
 package handles
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	stdpath "path"
@@ -175,12 +174,14 @@ type embyLibrary struct {
 	scanPathLibraries map[uint]string
 	// itemLibraries: 条目 ID -> lib-*（加载时按扫描路径/类型解析一次）
 	itemLibraries map[uint]string
-	subCache      map[string][]externalSubtitle
 
 	userData map[[2]uint]*model.MediaUserData
 	// ids 保存 GUID -> 内部可读 ID 的映射，客户端只会回传 GUID
 	ids map[string]string
 
+	// seriesCache/albumsCache 实例内缓存列表聚合结果，避免单请求内重复计算
+	seriesCache []*embySeries
+	albumsCache []*embyAlbum
 	// movieGroupCache/movieGroupByItem 懒加载的多版本电影分组缓存（仅在当前实例内有效）
 	movieGroupCache  []*embyMovieGroup
 	movieGroupByItem map[uint]*embyMovieGroup
@@ -203,18 +204,13 @@ func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
 	return fallbackVideoLibrary(it)
 }
 
+// externalSubtitlesFor 只读进程级外挂字幕缓存；列表路径未命中时不探测目录，
+// 由详情/播放路径的 discoverExternalSubtitles 探测并回填。
 func (l *embyLibrary) externalSubtitlesFor(rawPath string) []externalSubtitle {
 	if rawPath == "" {
 		return nil
 	}
-	if l.subCache == nil {
-		l.subCache = map[string][]externalSubtitle{}
-	}
-	if subs, ok := l.subCache[rawPath]; ok {
-		return subs
-	}
-	subs := discoverExternalSubtitles(context.Background(), rawPath)
-	l.subCache[rawPath] = subs
+	subs, _ := cachedExternalSubtitles(rawPath)
 	return subs
 }
 
@@ -409,6 +405,9 @@ func seriesNameOf(item *model.MediaItem) string {
 
 // seriesList 汇总剧集（按剧名去重）
 func (l *embyLibrary) seriesList() []*embySeries {
+	if l.seriesCache != nil {
+		return l.seriesCache
+	}
 	index := map[string]*embySeries{}
 	var order []string
 	for i := range l.videos {
@@ -439,6 +438,7 @@ func (l *embyLibrary) seriesList() []*embySeries {
 	for _, k := range order {
 		out = append(out, index[k])
 	}
+	l.seriesCache = out
 	return out
 }
 
@@ -743,6 +743,9 @@ func artistKeyOf(item *model.MediaItem) string {
 }
 
 func (l *embyLibrary) albums() []*embyAlbum {
+	if l.albumsCache != nil {
+		return l.albumsCache
+	}
 	index := map[string]*embyAlbum{}
 	var order []string
 	for i := range l.music {
@@ -771,6 +774,7 @@ func (l *embyLibrary) albums() []*embyAlbum {
 		out = append(out, index[k])
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	l.albumsCache = out
 	return out
 }
 

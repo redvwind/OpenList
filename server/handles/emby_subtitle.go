@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -172,15 +174,81 @@ func subtitleContentType(ext string) string {
 	}
 }
 
-// discoverExternalSubtitles 列出视频所在目录并匹配外挂字幕；失败时静默返回 nil。
-func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
-	if videoRawPath == "" {
-		return nil
+// 进程级外挂字幕缓存：key 为视频 rawPath，同时缓存空结果（负缓存）。
+// 列表构造路径只读缓存，详情/播放路径探测后回填，避免列表逐条 fs.List。
+const defaultExternalSubtitleCacheTTL = 30 * time.Minute
+
+type externalSubtitleCacheEntry struct {
+	subs      []externalSubtitle
+	expiresAt time.Time
+}
+
+type externalSubtitleCache struct {
+	mu      sync.RWMutex
+	entries map[string]externalSubtitleCacheEntry
+	ttl     time.Duration
+	now     func() time.Time
+}
+
+func newExternalSubtitleCache(ttl time.Duration) *externalSubtitleCache {
+	return &externalSubtitleCache{
+		entries: map[string]externalSubtitleCacheEntry{},
+		ttl:     ttl,
+		now:     time.Now,
 	}
+}
+
+var processExternalSubtitleCache = newExternalSubtitleCache(defaultExternalSubtitleCacheTTL)
+
+// get 返回缓存结果；ok=false 表示未命中或已过期（含负缓存命中时 subs=nil, ok=true）。
+func (c *externalSubtitleCache) get(rawPath string) ([]externalSubtitle, bool) {
+	if c == nil || rawPath == "" {
+		return nil, false
+	}
+	c.mu.RLock()
+	e, ok := c.entries[rawPath]
+	now := c.now()
+	c.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(e.expiresAt) {
+		c.mu.Lock()
+		if cur, ok := c.entries[rawPath]; ok && !c.now().Before(cur.expiresAt) {
+			delete(c.entries, rawPath)
+		}
+		c.mu.Unlock()
+		return nil, false
+	}
+	return e.subs, true
+}
+
+func (c *externalSubtitleCache) set(rawPath string, subs []externalSubtitle) {
+	if c == nil || rawPath == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = map[string]externalSubtitleCacheEntry{}
+	}
+	c.entries[rawPath] = externalSubtitleCacheEntry{
+		subs:      subs,
+		expiresAt: c.now().Add(c.ttl),
+	}
+	c.mu.Unlock()
+}
+
+// cachedExternalSubtitles 只读进程级缓存，不触发任何目录探测（列表路径使用）。
+func cachedExternalSubtitles(rawPath string) ([]externalSubtitle, bool) {
+	return processExternalSubtitleCache.get(rawPath)
+}
+
+// probeExternalSubtitles 实际执行目录列举与字幕匹配；测试可替换以计数/注入结果。
+var probeExternalSubtitles = func(ctx context.Context, videoRawPath string) ([]externalSubtitle, error) {
 	dir := stdpath.Dir(videoRawPath)
 	entries, err := fs.List(ctx, dir, &fs.ListArgs{NoLog: true})
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -189,7 +257,25 @@ func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []exter
 		}
 		names = append(names, e.GetName())
 	}
-	return matchExternalSubtitles(stdpath.Base(videoRawPath), names)
+	return matchExternalSubtitles(stdpath.Base(videoRawPath), names), nil
+}
+
+// discoverExternalSubtitles 探测外挂字幕并写入进程级缓存；失败时静默返回 nil。
+// 详情/播放路径调用此函数；列表路径通过 cachedExternalSubtitles 只读复用。
+func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
+	if videoRawPath == "" {
+		return nil
+	}
+	if subs, ok := processExternalSubtitleCache.get(videoRawPath); ok {
+		return subs
+	}
+	subs, err := probeExternalSubtitles(ctx, videoRawPath)
+	if err != nil {
+		// 列举失败不写入负缓存，便于后续请求重试
+		return nil
+	}
+	processExternalSubtitleCache.set(videoRawPath, subs)
+	return subs
 }
 
 // appendExternalSubtitleStreams 把外挂字幕作为 Subtitle 流追加到 MediaStreams 末尾。
