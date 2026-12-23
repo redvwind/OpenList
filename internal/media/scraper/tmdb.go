@@ -1567,6 +1567,17 @@ func (s *TMDBScraper) ScrapeVideo(item *model.MediaItem) error {
 
 	atomic.AddInt64(&globalTMDBStats.TotalScraped, 1)
 
+	// 已有条目补解析：文件夹/文件名带 {tmdb-id}/(TMDB-id)/[tmdbid=] 时按 ID 直达，
+	// 不走标题搜索（存量未刮削条目无需重扫即可受益）。
+	ApplyTMDBIDFromItemName(item)
+	if _, ok := ParseTMDBExternalID(item.ExternalID); ok {
+		if err := s.ScrapeVideoByTMDBID(item); err == nil {
+			return nil
+		} else {
+			log.Debugf("[TMDB] 按 ID 刮削失败，回落标题搜索 file=%q err=%v", item.FileName, err)
+		}
+	}
+
 	// 始终从文件名中解析出标题和年份（ScrapedName 是刮削结果字段，不作为搜索输入）
 	parsed := parseVideoFileName(item.FileName)
 	// 在剥离括号前再次抽一次方括号中文，作为最高置信度候选源

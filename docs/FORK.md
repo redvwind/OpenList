@@ -77,7 +77,7 @@
 - **动漫（含剧场版）**（`tvshows`）
 - **综艺**（`tvshows`）
 
-归类关键字支持中英文（如 `Movies/电影`、`TV/电视剧`、`Anime/动漫/番剧`、`Variety/综艺`）；无法从路径识别时回落到条目的 `VideoType` 或文件夹/单文件规则。同名剧集在不同库中彼此隔离，不会合并。动漫库中的电影条目同样归入动漫库。
+归类关键字支持中英文（如 `Movies/电影`、`TV/电视剧`、`Anime/动漫/番剧`、`Variety/综艺`）；无法从路径识别时回落到条目的 `VideoType` 或文件夹/单文件规则。条目 Genre 含精确标签 `真人秀` 或 `Reality`（英文不区分大小写）时，优先归入综艺库，覆盖扫描路径映射（电影/剧集均适用）。同名剧集在不同库中彼此隔离，不会合并。动漫库中的电影条目同样归入动漫库。
 
 ### 自动标签与过滤
 
@@ -143,6 +143,8 @@
 - 刮削详情新增 `backdrop_path`、`original_language`、`origin_country` / `production_countries`、`spoken_languages`，并做普通话（`cmn`）/粤语（`yue`）归一化。
 - 新增按 TMDB ID 回填接口 `POST /api/admin/media/scrape/backfill`（可指定 `media_type`、`item_id`，不访问存储，仅补空字段）。
 - 日志中的 TMDB `api_key` 统一脱敏为 `***`。
+- 文件夹/文件名带 `{tmdb-123}`、`(TMDB-123)`、`[tmdbid=123]` 等标注时，扫描即解析为 `external_id=tmdb:123` 并去掉标题中的 ID 后缀；刮削按 ID 直达详情，不走标题搜索、不读 NFO（零额外存储请求）。存量未刮削条目在刮削时同样补解析，无需重扫。
+- Emby Views 四个媒体库卡片下发代表条目（库内评分最高的有封面条目）海报作库封面，图片接口支持库 ID 取图。
 
 ## 安全设置
 

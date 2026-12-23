@@ -293,3 +293,105 @@ func TestFilterEmbyItemsGenresTagsYears(t *testing.T) {
 		t.Fatalf("embySplitCSV = %v", got)
 	}
 }
+
+func TestEmbyRealityGenreMapsToVariety(t *testing.T) {
+	admin, _ := setupEmbySecurityTest(t)
+	if err := db.SaveMediaConfig(&model.MediaConfig{MediaType: model.MediaTypeVideo, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	tvPath := model.MediaScanPath{MediaType: model.MediaTypeVideo, Name: "电视剧", Path: "/TV"}
+	moviePath := model.MediaScanPath{MediaType: model.MediaTypeVideo, Name: "电影", Path: "/Movies"}
+	if err := db.CreateMediaScanPath(&tvPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateMediaScanPath(&moviePath); err != nil {
+		t.Fatal(err)
+	}
+	realityTV := model.MediaItem{MediaType: model.MediaTypeVideo, ScanPathID: tvPath.ID, FolderPath: "/TV", FileName: "真人秀节目", ScrapedName: "真人秀节目", VideoType: "tv", IsFolder: true, Genre: "真人秀,脱口秀"}
+	realityMovie := model.MediaItem{MediaType: model.MediaTypeVideo, ScanPathID: moviePath.ID, FolderPath: "/Movies", FileName: "RealityShow.mkv", ScrapedName: "RealityShow", VideoType: "movie", Genre: "reality"}
+	normalTV := model.MediaItem{MediaType: model.MediaTypeVideo, ScanPathID: tvPath.ID, FolderPath: "/TV", FileName: "普通剧", ScrapedName: "普通剧", VideoType: "tv", IsFolder: true, Genre: "剧情"}
+	for _, it := range []*model.MediaItem{&realityTV, &realityMovie, &normalTV} {
+		if err := db.CreateOrUpdateMediaItem(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lib := loadEmbyLibrary(admin)
+	for _, c := range []struct {
+		item *model.MediaItem
+		want string
+	}{
+		{&realityTV, embyLibVariety},
+		{&realityMovie, embyLibVariety},
+		{&normalTV, embyLibTV},
+	} {
+		if got := lib.libraryOf(c.item); got != c.want {
+			t.Errorf("libraryOf(%q) = %q, want %q", c.item.FileName, got, c.want)
+		}
+	}
+	// 加载时预解析结果同样生效：扫描路径为 TV 的真人秀应归入综艺库
+	if got := lib.itemLibraries[realityTV.ID]; got != embyLibVariety {
+		t.Errorf("itemLibraries[realityTV] = %q, want %q", got, embyLibVariety)
+	}
+	if got := lib.itemLibraries[normalTV.ID]; got != embyLibTV {
+		t.Errorf("itemLibraries[normalTV] = %q, want %q", got, embyLibTV)
+	}
+	// libraryOf 对未预加载的条目也应按 Genre 解析
+	unresolved := &model.MediaItem{ID: 999999, Genre: "Reality, Talk Show", VideoType: "tv", IsFolder: true}
+	if got := lib.libraryOf(unresolved); got != embyLibVariety {
+		t.Errorf("libraryOf(unresolved reality) = %q, want %q", got, embyLibVariety)
+	}
+	unresolvedNon := &model.MediaItem{ID: 999998, Genre: "Surreal, RealityTV", VideoType: "tv", IsFolder: true}
+	if got := lib.libraryOf(unresolvedNon); got != embyLibTV {
+		t.Errorf("libraryOf(unresolved substring genre) = %q, want %q", got, embyLibTV)
+	}
+}
+
+func TestIsRealityGenreItemTokenParsing(t *testing.T) {
+	cases := []struct {
+		genre string
+		want  bool
+	}{
+		{"真人秀,脱口秀", true},
+		{"真人秀", true},
+		{"Reality", true},
+		{"reality", true},
+		{"REALITY", true},
+		{"剧情，Reality；喜剧", true},
+		{"剧情、真人秀", true},
+		{"真人秀; 音乐", true},
+		{"真人秀节目", false},
+		{"RealityTV", false},
+		{"Surreal", false},
+		{"剧情,喜剧", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		it := &model.MediaItem{Genre: c.genre}
+		if got := isRealityGenreItem(it); got != c.want {
+			t.Errorf("isRealityGenreItem(%q) = %v, want %v", c.genre, got, c.want)
+		}
+	}
+	if isRealityGenreItem(nil) {
+		t.Error("isRealityGenreItem(nil) = true, want false")
+	}
+}
+
+func TestLibraryCoverItemPicksHighestRated(t *testing.T) {
+	lib := &embyLibrary{
+		scanPathLibraries: map[uint]string{1: embyLibMovie, 2: embyLibTV},
+		itemLibraries:     map[uint]string{},
+		videos: []model.MediaItem{
+			{ID: 1, ScanPathID: 1, Cover: "https://img.example.com/a.jpg", Rating: 8.0},
+			{ID: 2, ScanPathID: 1, Cover: "https://img.example.com/b.jpg", Rating: 9.0},
+			{ID: 3, ScanPathID: 1, Rating: 10},
+			{ID: 4, ScanPathID: 2, Cover: "https://img.example.com/c.jpg", Rating: 9.5},
+		},
+	}
+	if got := lib.libraryCoverItem(embyLibMovie); got == nil || got.ID != 2 {
+		t.Fatalf("movie cover = %+v, want id 2", got)
+	}
+	if got := lib.libraryCoverItem(embyLibAnime); got != nil {
+		t.Fatalf("anime cover = %+v, want nil", got)
+	}
+}
