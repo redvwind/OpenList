@@ -68,10 +68,11 @@ func TestEmbyImageAnonTagLogicPreserved(t *testing.T) {
 	if got := w.Header().Get("Cache-Control"); got != "public, max-age=120" {
 		t.Fatalf("no-cover Cache-Control = %q", got)
 	}
-	// 有封面无/错 tag：401
-	if w := embyImageRequest(fmt.Sprintf("mv-%d", movie.ID), "/"); w.Code != 401 {
-		t.Fatalf("no-tag status = %d, want 401", w.Code)
+	// 有封面无 tag：放行 302（爆米花详情头图/Backdrop 不带 tag）
+	if w := embyImageRequest(fmt.Sprintf("mv-%d", movie.ID), "/"); w.Code != 302 {
+		t.Fatalf("no-tag status = %d, want 302", w.Code)
 	}
+	// 有封面错 tag：401
 	if w := embyImageRequest(fmt.Sprintf("mv-%d", movie.ID), "/?tag=wrong"); w.Code != 401 {
 		t.Fatalf("wrong-tag status = %d, want 401", w.Code)
 	}

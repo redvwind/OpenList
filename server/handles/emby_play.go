@@ -356,7 +356,10 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
 			// Primary URL 请求。此时返回 401 会被部分客户端当成鉴权
 			// 失败反复重试（实测同一条目 32 次）；无图应返回 404。
-			// 有图时仍要求正确 tag，不放宽封面暴露面。
+			// 有图但无 tag 时放行：真实 Emby 的 tag 只是缓存标识，
+			// 部分客户端（如网易爆米花详情头图/Backdrop）拼图片 URL
+			// 时不带 tag 也不带 token，要求 tag 会导致详情页无图；
+			// 带了错误 tag 仍拒绝，避免把 tag 校验完全取消。
 			anonTagOnly = true
 			user = &model.User{BasePath: "/"}
 		}
@@ -368,7 +371,7 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	orig, candidates := embyImageResolveCandidates(id)
 	if isEmbyVideoLibraryID(orig) || orig == embyLibMusic {
 		// 媒体库卡片封面：专用图标（Views 已下发对应 ImageTags）
-		if anonTagOnly && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
+		if anonTagOnly && c.Query("tag") != "" && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
 			embyUnauthorized(c)
 			return
 		}
@@ -439,11 +442,15 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 }
 
 // embyAnonImageStatus 决定匿名图片请求的结果：0=放行，404=条目无图，
-// 401=有图但 tag 缺失/不正确。无图必须与鉴权失败区分，否则部分
-// 客户端会对 401 无限重试，放大列表页请求量。
+// 401=有图但 tag 不正确。无图必须与鉴权失败区分，否则部分客户端会
+// 对 401 无限重试，放大列表页请求量。tag 缺失时放行：真实 Emby 的
+// tag 只是缓存标识，网易爆米花详情头图/Backdrop 请求不带 tag。
 func embyAnonImageStatus(wantTag, gotTag string) int {
 	if wantTag == "" {
 		return 404
+	}
+	if gotTag == "" {
+		return 0
 	}
 	if subtle.ConstantTimeCompare([]byte(gotTag), []byte(wantTag)) != 1 {
 		return 401
