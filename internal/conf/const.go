@@ -192,7 +192,7 @@ const (
 	MediaBookSource        = "media_book_source"      // 书籍刮削源：douban/google/openlibrary
 	MediaGoogleBooksKey    = "media_google_books_key" // Google Books API Key（可选）
 	MediaDownloadCover     = "media_download_cover"   // 是否把远程封面下载到本地存储
-	MediaImageProxyBase    = "media_image_proxy_base" // TMDB 图片代理根地址（如 https://img.example.com），留空不重写
+	MediaImageProxyBase    = "media_image_proxy_base" // TMDB 图片代理根地址（同域路径如 /img，或 https://img.example.com），留空不重写
 
 	// media library master switch & protocol switches
 	MediaEnabled               = "media_enabled"                      // 媒体库总开关（PUBLIC，前端据此显示/隐藏）
