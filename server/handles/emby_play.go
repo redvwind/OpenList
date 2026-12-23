@@ -272,7 +272,7 @@ func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, dis
 		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
 		if discoverSubs {
 			if subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath); len(subs) > 0 {
-				appendExternalSubtitleStreams(&source, subs, api, id, embyRequestToken(c))
+				appendExternalSubtitleStreams(&source, subs, id, embyRequestToken(c))
 			}
 		}
 		applyDefaultSubtitleStream(&source)
