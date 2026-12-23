@@ -332,12 +332,15 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 
 var dataURIPrefix = "data:image/"
 
-// embyImage 返回条目封面
+// embyImage 返回条目封面。
+//
+// 热路径不做全库加载：内部 ID 单行查 DB，外部 ID/聚合 key 走进程内
+// 索引，条目图片信息走进程内缓存（见 emby_image_cache.go）。
 func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
-	var lib *embyLibrary
+	var user *model.User
 	anonTagOnly := false
-	if user, ok := embyAuth(c); ok {
-		lib = loadEmbyLibrary(user)
+	if u, ok := embyAuth(c); ok {
+		user = u
 	} else if c.IsAborted() {
 		return
 	} else if allowAnon {
@@ -347,82 +350,79 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		// 才知道正确 tag，校验通过才放行，避免把全库封面暴露给未登录用户。
 		guest, err := op.GetGuest()
 		if err == nil && !guest.Disabled {
-			lib = loadEmbyLibrary(guest)
+			user = guest
 		} else {
 			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
 			// Primary URL 请求。此时返回 401 会被部分客户端当成鉴权
 			// 失败反复重试（实测同一条目 32 次）；无图应返回 404。
 			// 有图时仍要求正确 tag，不放宽封面暴露面。
 			anonTagOnly = true
-			probe := &model.User{BasePath: "/"}
-			lib = loadEmbyLibrary(probe)
+			user = &model.User{BasePath: "/"}
 		}
 	} else {
 		embyUnauthorized(c)
 		return
 	}
-	// 客户端回传的是 GUID，这里先还原成内部 ID 再做前缀判断。
-	// 注意不能先走 resolveItem：匿名库的 user 为 nil，剧集条目会被权限校验判为不可见。
-	id = lib.origID(id)
-	var mediaItem *model.MediaItem
-	switch {
-	case isEmbyVideoLibraryID(id) || id == embyLibMusic:
+	embyImageCacheEnsureFresh()
+	orig, candidates := embyImageResolveCandidates(id)
+	if isEmbyVideoLibraryID(orig) || orig == embyLibMusic {
 		// 媒体库卡片封面：专用图标（Views 已下发对应 ImageTags）
-		if anonTagOnly && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(id))) != 1 {
+		if anonTagOnly && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
 			embyUnauthorized(c)
 			return
 		}
-		serveLibraryCover(c, id)
+		serveLibraryCover(c, orig)
 		return
-	case strings.HasPrefix(id, "mv-"):
-		n, _ := strconv.ParseUint(strings.TrimPrefix(id, "mv-"), 10, 64)
-		for i := range lib.videos {
-			if lib.videos[i].ID == uint(n) {
-				mediaItem = &lib.videos[i]
-			}
-		}
-	case strings.HasPrefix(id, "so-"):
-		mediaItem, _ = lib.songByID(id)
-	case strings.HasPrefix(id, "ep-"):
-		// 图片 URL 不带 token，匿名库的 user 为 nil；
-		// findEpisode 会做用户权限校验并直接失败，这里只按库内条目定位封面来源
-		if it, ok := lib.episodeSourceItem(id); ok {
-			mediaItem = it
-		}
-	case strings.HasPrefix(id, "sr-"):
-		if s := lib.seriesByKey(strings.TrimPrefix(id, "sr-")); s != nil && len(s.Items) > 0 {
-			mediaItem = &s.Items[0]
-		}
-	case strings.HasPrefix(id, "sn-"):
-		rest := strings.TrimPrefix(id, "sn-")
-		if idx := strings.LastIndex(rest, "-"); idx > 0 {
-			if s := lib.seriesByKey(rest[:idx]); s != nil && len(s.Items) > 0 {
-				mediaItem = &s.Items[0]
-			}
-		}
-	case strings.HasPrefix(id, "al-"):
-		if al := lib.albumByKey(strings.TrimPrefix(id, "al-")); al != nil && len(al.Items) > 0 {
-			mediaItem = &al.Items[0]
-		}
-	case strings.HasPrefix(id, "ar-"):
-		key := strings.TrimPrefix(id, "ar-")
-		for i := range lib.music {
-			if artistKeyOf(&lib.music[i]) == key {
-				mediaItem = &lib.music[i]
-				break
-			}
-		}
 	}
+	// 候选逐个做权限判断，取第一个可访问条目（与旧全库加载的
+	// 代表条目选择一致）；类型不符的直查 ID（如 mv- 指向音乐条目）跳过。
+	wantType := model.MediaType("")
+	switch {
+	case strings.HasPrefix(orig, "mv-"), strings.HasPrefix(orig, "ep-"),
+		strings.HasPrefix(orig, "sr-"), strings.HasPrefix(orig, "sn-"):
+		wantType = model.MediaTypeVideo
+	case strings.HasPrefix(orig, "so-"), strings.HasPrefix(orig, "al-"),
+		strings.HasPrefix(orig, "ar-"):
+		wantType = model.MediaTypeMusic
+	}
+	pick := func(force bool) *model.MediaItem {
+		for _, itemID := range candidates {
+			item := embyImageItemByID(itemID, force)
+			if item == nil {
+				continue
+			}
+			if wantType != "" && item.MediaType != wantType {
+				continue
+			}
+			if !CanUserAccessItem(user, item) {
+				continue
+			}
+			return item
+		}
+		return nil
+	}
+	mediaItem := pick(false)
 	if mediaItem == nil {
 		c.Status(404)
 		return
 	}
 	if anonTagOnly {
-		want := embyImageTag(mediaItem)
-		if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
-			want = embyBackdropTag(mediaItem)
+		wantTag := func(item *model.MediaItem) string {
+			if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
+				return embyBackdropTag(item)
+			}
+			return embyImageTag(item)
 		}
-		switch embyAnonImageStatus(want, c.Query("tag")) {
+		status := embyAnonImageStatus(wantTag(mediaItem), c.Query("tag"))
+		if status != 0 && c.Query("tag") != "" {
+			// 刚刮削完时列表已下发新 tag、缓存可能还是旧封面：
+			// 强制单行刷新一次再判，避免把新 tag 误判 401/404。
+			if fresh := pick(true); fresh != nil {
+				mediaItem = fresh
+				status = embyAnonImageStatus(wantTag(mediaItem), c.Query("tag"))
+			}
+		}
+		switch status {
 		case 404:
 			// 无图是确定性结果：短负缓存抑制客户端在列表滚动时
 			// 对同一无封面条目反复请求；刮削完成后最多延迟 2 分钟。
@@ -460,22 +460,6 @@ func embyImageTypeFromSegs(segs []string) string {
 		}
 	}
 	return "primary"
-}
-
-// episodeSourceItem 按 ep-<itemID>-<season>-<num>（兼容旧的两段格式）在库内
-// 定位剧集所属条目，不做权限校验。仅用于封面这类匿名可访问的资源，
-// 播放与条目详情仍走 findEpisode 的权限校验。
-func (l *embyLibrary) episodeSourceItem(id string) (*model.MediaItem, bool) {
-	itemID, _, _, ok := parseEpisodeID(id)
-	if !ok {
-		return nil, false
-	}
-	for i := range l.videos {
-		if l.videos[i].ID == itemID {
-			return &l.videos[i], true
-		}
-	}
-	return nil, false
 }
 
 func serveEmbyCover(c *gin.Context, item *model.MediaItem) {
