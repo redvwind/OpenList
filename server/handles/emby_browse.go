@@ -1184,9 +1184,7 @@ func (l *embyLibrary) viewItems() []*embyItem {
 				Subviews:  def.Subviews,
 				ImageTags: map[string]string{}, UserData: &embyUserData{},
 			}
-			if cover := l.libraryCoverItem(def.ID); cover != nil {
-				setEmbyItemImageTags(view, cover)
-			}
+			view.ImageTags["Primary"] = libraryCoverTag(def.ID)
 			out = append(out, view)
 		}
 	}
@@ -1198,39 +1196,10 @@ func (l *embyLibrary) viewItems() []*embyItem {
 			ChildCount: albumCount, RecursiveItemCount: albumCount,
 			ImageTags: map[string]string{}, UserData: &embyUserData{},
 		}
-		if cover := l.libraryCoverItem(embyLibMusic); cover != nil {
-			setEmbyItemImageTags(view, cover)
-		}
+		view.ImageTags["Primary"] = libraryCoverTag(embyLibMusic)
 		out = append(out, view)
 	}
 	return out
-}
-
-// libraryCoverItem 选库封面代表条目：库内有封面条目中评分最高者（同分取 ID 小者，
-// 保证稳定）。Moonfin 首页四库卡片靠 Views 的 ImageTags.Primary 显示封面，
-// 此前恒为空 map 导致纯空白。
-func (l *embyLibrary) libraryCoverItem(libID string) *model.MediaItem {
-	var best *model.MediaItem
-	consider := func(it *model.MediaItem) {
-		if it.Cover == "" {
-			return
-		}
-		if best == nil || it.Rating > best.Rating || (it.Rating == best.Rating && it.ID < best.ID) {
-			best = it
-		}
-	}
-	if libID == embyLibMusic {
-		for i := range l.music {
-			consider(&l.music[i])
-		}
-		return best
-	}
-	for i := range l.videos {
-		if l.libraryOf(&l.videos[i]) == libID {
-			consider(&l.videos[i])
-		}
-	}
-	return best
 }
 
 func embyViews(c *gin.Context, user *model.User) {

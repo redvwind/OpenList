@@ -377,21 +377,19 @@ func TestIsRealityGenreItemTokenParsing(t *testing.T) {
 	}
 }
 
-func TestLibraryCoverItemPicksHighestRated(t *testing.T) {
-	lib := &embyLibrary{
-		scanPathLibraries: map[uint]string{1: embyLibMovie, 2: embyLibTV},
-		itemLibraries:     map[uint]string{},
-		videos: []model.MediaItem{
-			{ID: 1, ScanPathID: 1, Cover: "https://img.example.com/a.jpg", Rating: 8.0},
-			{ID: 2, ScanPathID: 1, Cover: "https://img.example.com/b.jpg", Rating: 9.0},
-			{ID: 3, ScanPathID: 1, Rating: 10},
-			{ID: 4, ScanPathID: 2, Cover: "https://img.example.com/c.jpg", Rating: 9.5},
-		},
+func TestLibraryCoverIcons(t *testing.T) {
+	for _, id := range []string{embyLibMovie, embyLibTV, embyLibAnime, embyLibVariety, embyLibMusic} {
+		if libraryCoverTag(id) == "" || len(embyLibraryCovers[id]) == 0 {
+			t.Fatalf("library %s missing cover icon", id)
+		}
 	}
-	if got := lib.libraryCoverItem(embyLibMovie); got == nil || got.ID != 2 {
-		t.Fatalf("movie cover = %+v, want id 2", got)
+	if libraryCoverTag("lib-unknown") != "" {
+		t.Fatal("unknown library should have no cover tag")
 	}
-	if got := lib.libraryCoverItem(embyLibAnime); got != nil {
-		t.Fatalf("anime cover = %+v, want nil", got)
+	lib := &embyLibrary{scanPathLibraries: map[uint]string{}, itemLibraries: map[uint]string{}}
+	for _, v := range lib.viewItems() {
+		if v.ImageTags["Primary"] == "" {
+			t.Fatalf("view %s missing Primary tag", v.Name)
+		}
 	}
 }
