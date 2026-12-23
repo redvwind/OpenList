@@ -242,3 +242,62 @@ func TestEmbyPlaybackInfoMovieFolderPrefersEpisodeMediaInfo(t *testing.T) {
 		t.Fatalf("movie folder fallback source = %+v", src2)
 	}
 }
+
+// 默认音轨以文件 default 标记为准，不按语言强行选 chi；
+// 无标记时回落第一条音轨；字幕默认中文策略不受影响。
+func TestDefaultAudioStreamFollowsFileDefault(t *testing.T) {
+	// chi 配音轨在前、eng 原声轨带 is_default：默认必须是 eng（index 2）
+	raw := `{"container":"mkv","streams":[
+		{"type":"Video","codec":"h264","is_default":true},
+		{"type":"Audio","codec":"aac","channels":2,"language":"chi"},
+		{"type":"Audio","codec":"ac3","channels":6,"language":"eng","is_default":true},
+		{"type":"Subtitle","codec":"subrip","language":"eng"},
+		{"type":"Subtitle","codec":"subrip","language":"chi"}]}`
+	source := &embyMediaSource{}
+	applyEmbyMediaInfo(source, raw, 0)
+	applyDefaultAudioStream(source)
+	applyDefaultSubtitleStream(source)
+	if source.DefaultAudioStreamIndex == nil || *source.DefaultAudioStreamIndex != 2 {
+		t.Fatalf("DefaultAudioStreamIndex = %v, want 2 (file default eng, not chi)", source.DefaultAudioStreamIndex)
+	}
+	for _, st := range source.MediaStreams {
+		if st.Type == "Audio" && st.IsDefault != (st.Index == 2) {
+			t.Errorf("audio stream %d (%s) IsDefault = %v, want %v", st.Index, st.Language, st.IsDefault, st.Index == 2)
+		}
+	}
+	// 字幕仍默认中文（index 4）
+	if source.DefaultSubtitleStreamIndex == nil || *source.DefaultSubtitleStreamIndex != 4 {
+		t.Fatalf("DefaultSubtitleStreamIndex = %v, want 4 (embedded chi)", source.DefaultSubtitleStreamIndex)
+	}
+
+	// 无 default 标记（存量 media_info）：回落第一条音轨，即使它是 chi
+	rawNoFlag := `{"streams":[
+		{"type":"Video","codec":"h264"},
+		{"type":"Audio","codec":"aac","language":"chi"},
+		{"type":"Audio","codec":"ac3","language":"eng"}]}`
+	source2 := &embyMediaSource{}
+	applyEmbyMediaInfo(source2, rawNoFlag, 0)
+	applyDefaultAudioStream(source2)
+	if source2.DefaultAudioStreamIndex == nil || *source2.DefaultAudioStreamIndex != 1 {
+		t.Fatalf("no-flag DefaultAudioStreamIndex = %v, want 1 (first audio)", source2.DefaultAudioStreamIndex)
+	}
+
+	// 多条音轨带标记时取第一条标记的；default 别名字段同样生效
+	rawMulti := `{"streams":[
+		{"type":"Audio","codec":"aac","language":"chi"},
+		{"type":"Audio","codec":"ac3","language":"eng","default":true},
+		{"type":"Audio","codec":"dts","language":"jpn","is_default":true}]}`
+	source3 := &embyMediaSource{}
+	applyEmbyMediaInfo(source3, rawMulti, 0)
+	applyDefaultAudioStream(source3)
+	if source3.DefaultAudioStreamIndex == nil || *source3.DefaultAudioStreamIndex != 1 {
+		t.Fatalf("multi-flag DefaultAudioStreamIndex = %v, want 1 (first flagged)", source3.DefaultAudioStreamIndex)
+	}
+
+	// 无音轨时不下发 DefaultAudioStreamIndex
+	source4 := &embyMediaSource{MediaStreams: []embyMediaStream{{Type: "Video", Index: 0, IsDefault: true}}}
+	applyDefaultAudioStream(source4)
+	if source4.DefaultAudioStreamIndex != nil {
+		t.Fatalf("no-audio DefaultAudioStreamIndex = %v, want nil", *source4.DefaultAudioStreamIndex)
+	}
+}

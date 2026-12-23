@@ -260,6 +260,9 @@ func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, dis
 	}
 	// 统一应用持久化的 media_info：电影用条目级，剧集用逐集信息（无则回落条目级）
 	applyEmbyMediaInfo(&source, target.MediaInfo, target.Duration)
+	// 默认音轨 = 文件 default 轨（无标记时第一条），显式下发
+	// DefaultAudioStreamIndex，避免客户端按语言偏好强行选 chi 等配音轨。
+	applyDefaultAudioStream(&source)
 	if isAudio {
 		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）
 	} else {
