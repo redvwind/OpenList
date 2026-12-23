@@ -148,6 +148,17 @@ func videoLibraryForScanPath(sp *model.MediaScanPath) string {
 	return libraryForPathText(sp.Name)
 }
 
+// isRealityGenreItem 判断条目的 Genre 是否包含真人秀/Reality 标签（精确 token 匹配，
+// 英文不区分大小写）。命中时优先归入综艺库，覆盖扫描路径映射。
+func isRealityGenreItem(it *model.MediaItem) bool {
+	for _, g := range embyGenresOf(it) {
+		if g == "真人秀" || strings.EqualFold(g, "reality") {
+			return true
+		}
+	}
+	return false
+}
+
 func fallbackVideoLibrary(it *model.MediaItem) string {
 	if it != nil {
 		switch it.VideoType {
@@ -190,6 +201,9 @@ type embyLibrary struct {
 func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
 	if it == nil {
 		return embyLibTV
+	}
+	if isRealityGenreItem(it) {
+		return embyLibVariety
 	}
 	if l != nil {
 		if lib, ok := l.itemLibraries[it.ID]; ok && lib != "" {
@@ -242,7 +256,10 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 	for i := range l.videos {
 		it := &l.videos[i]
 		lib := ""
-		if it.ScanPathID != 0 {
+		if isRealityGenreItem(it) {
+			lib = embyLibVariety
+		}
+		if lib == "" && it.ScanPathID != 0 {
 			lib = l.scanPathLibraries[it.ScanPathID]
 		}
 		if lib == "" {
@@ -1159,26 +1176,61 @@ func (l *embyLibrary) viewItems() []*embyItem {
 	if MediaTypeEnabled(model.MediaTypeVideo) {
 		for _, def := range embyVideoLibraries {
 			count := movieCounts[def.ID] + seriesCounts[def.ID]
-			out = append(out, &embyItem{
+			view := &embyItem{
 				Name: def.Name, SortName: def.Name, ServerId: embyServerID(),
 				Id: l.guid(def.ID), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
 				CollectionType: def.CollectionType, ViewType: def.ViewType, LocationType: "FileSystem",
 				ChildCount: count, RecursiveItemCount: count,
 				Subviews:  def.Subviews,
 				ImageTags: map[string]string{}, UserData: &embyUserData{},
-			})
+			}
+			if cover := l.libraryCoverItem(def.ID); cover != nil {
+				setEmbyItemImageTags(view, cover)
+			}
+			out = append(out, view)
 		}
 	}
 	if MediaTypeEnabled(model.MediaTypeMusic) {
-		out = append(out, &embyItem{
+		view := &embyItem{
 			Name: "Music", SortName: "Music", ServerId: embyServerID(),
 			Id: l.guid(embyLibMusic), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
 			CollectionType: "music", ViewType: "music", LocationType: "FileSystem",
 			ChildCount: albumCount, RecursiveItemCount: albumCount,
 			ImageTags: map[string]string{}, UserData: &embyUserData{},
-		})
+		}
+		if cover := l.libraryCoverItem(embyLibMusic); cover != nil {
+			setEmbyItemImageTags(view, cover)
+		}
+		out = append(out, view)
 	}
 	return out
+}
+
+// libraryCoverItem 选库封面代表条目：库内有封面条目中评分最高者（同分取 ID 小者，
+// 保证稳定）。Moonfin 首页四库卡片靠 Views 的 ImageTags.Primary 显示封面，
+// 此前恒为空 map 导致纯空白。
+func (l *embyLibrary) libraryCoverItem(libID string) *model.MediaItem {
+	var best *model.MediaItem
+	consider := func(it *model.MediaItem) {
+		if it.Cover == "" {
+			return
+		}
+		if best == nil || it.Rating > best.Rating || (it.Rating == best.Rating && it.ID < best.ID) {
+			best = it
+		}
+	}
+	if libID == embyLibMusic {
+		for i := range l.music {
+			consider(&l.music[i])
+		}
+		return best
+	}
+	for i := range l.videos {
+		if l.libraryOf(&l.videos[i]) == libID {
+			consider(&l.videos[i])
+		}
+	}
+	return best
 }
 
 func embyViews(c *gin.Context, user *model.User) {

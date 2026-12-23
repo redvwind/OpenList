@@ -20,6 +20,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/media/scraper"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
@@ -1246,6 +1247,9 @@ func buildMediaItemFromVFS(ctx context.Context, vfsPath string, sp *model.MediaS
 	// 也按电影展示。标签无法判定时保持空，沿用旧规则（文件夹按剧集）。
 	if sp.MediaType == model.MediaTypeVideo {
 		item.VideoType = VideoTypeForTypeTag(sp.TypeTag)
+		// 文件夹/文件名带 {tmdb-id} 等标注时直接作 external_id，刮削走 ID 直达，
+		// 零额外存储请求（不读 nfo）。
+		scraper.ApplyTMDBIDFromItemName(item)
 	}
 
 	if !obj.IsDir() {

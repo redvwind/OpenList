@@ -365,6 +365,9 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	id = lib.origID(id)
 	var mediaItem *model.MediaItem
 	switch {
+	case isEmbyVideoLibraryID(id) || id == embyLibMusic:
+		// 媒体库卡片封面：代表条目海报（Views 已下发对应 ImageTags）
+		mediaItem = lib.libraryCoverItem(id)
 	case strings.HasPrefix(id, "mv-"):
 		n, _ := strconv.ParseUint(strings.TrimPrefix(id, "mv-"), 10, 64)
 		for i := range lib.videos {
