@@ -124,3 +124,36 @@ func TestServeEmbyImageBackdrop(t *testing.T) {
 		})
 	}
 }
+
+func TestServeRemoteEmbyImageDirect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(jpeg)
+	}))
+	defer up.Close()
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/Items/1/Images/Primary", nil)
+	if !serveRemoteEmbyImage(c, up.URL+"/t/p/w500/a.jpg") {
+		t.Fatal("serveRemoteEmbyImage returned false")
+	}
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc == "" {
+		t.Fatal("missing Cache-Control")
+	}
+	// 非图片内容应拒绝（回落 302）
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>nope</html>"))
+	}))
+	defer bad.Close()
+	rec2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(rec2)
+	c2.Request = httptest.NewRequest(http.MethodGet, "/Items/1/Images/Primary", nil)
+	if serveRemoteEmbyImage(c2, bad.URL) {
+		t.Fatal("non-image should be rejected")
+	}
+}

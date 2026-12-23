@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	stdpath "path"
@@ -500,11 +501,52 @@ func serveEmbyImage(c *gin.Context, item *model.MediaItem, imageType string) {
 		return
 	}
 	if strings.HasPrefix(cover, "http://") || strings.HasPrefix(cover, "https://") {
+		// 直返图片而非 302：部分客户端（如网易爆米花 Filmly）的图片加载器
+		// 不跟随跨域重定向，302 会导致海报全部加载失败。真实 Emby 也是
+		// 200 直返。响应带长缓存头，前置 CDN（ESA）边缘缓存后源站只付
+		// 首次取图流量；取图失败回落 302。
+		if serveRemoteEmbyImage(c, rewriteImageProxy(cover)) {
+			return
+		}
 		c.Redirect(302, rewriteImageProxy(cover))
 		return
 	}
 	// 本地缩略图路径
 	c.Redirect(302, SignedStreamURL(c, cover))
+}
+
+var embyImageHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
+// serveRemoteEmbyImage 服务端取远端封面并直返。仅接受栅格图片 MIME
+// （按魔数嗅探），大小上限 10MB。成功返回 true。
+func serveRemoteEmbyImage(c *gin.Context, rawURL string) bool {
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("User-Agent", "OpenList-Emby/1.0")
+	resp, err := embyImageHTTPClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	mime := imgmime.Sniff(data)
+	if mime == "" {
+		return false
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Disposition", `inline; filename="cover"`)
+	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+	c.Header("Cache-Control", "public, max-age=604800, immutable")
+	c.Data(200, mime, data)
+	return true
 }
 
 // rewriteImageProxy 按 media_image_proxy_base 设置把 image.tmdb.org 的图片
