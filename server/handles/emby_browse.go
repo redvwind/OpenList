@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
@@ -196,6 +197,16 @@ type embyLibrary struct {
 	// movieGroupCache/movieGroupByItem 懒加载的多版本电影分组缓存（仅在当前实例内有效）
 	movieGroupCache  []*embyMovieGroup
 	movieGroupByItem map[uint]*embyMovieGroup
+
+	// 快照索引（prebuildIndexes 构建期算好，请求期只读；mu 只护 ids 补登记）
+	mu             sync.RWMutex
+	videoByID      map[uint]*model.MediaItem
+	musicByID      map[uint]*model.MediaItem
+	seriesByKeyMap map[string]*embySeries
+	albumByKeyMap  map[string]*embyAlbum
+	episodesCache  map[string][]*embyEpisode
+	childrenCache  map[string][]*embyItem
+	facetsCache    *embyFacets
 }
 
 func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
@@ -228,7 +239,12 @@ func (l *embyLibrary) externalSubtitlesFor(rawPath string) []externalSubtitle {
 	return subs
 }
 
+// loadEmbyLibrary 返回用户范围媒体库快照（进程内缓存，见 emby_snapshot.go）。
 func loadEmbyLibrary(user *model.User) *embyLibrary {
+	return loadEmbyLibraryCached(user)
+}
+
+func buildEmbyLibrary(user *model.User) *embyLibrary {
 	l := &embyLibrary{
 		user:              user,
 		scanPathLibraries: map[uint]string{},
@@ -292,7 +308,6 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 			}
 		}
 	}
-	l.registerIDs()
 	return l
 }
 
@@ -301,10 +316,17 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 func (l *embyLibrary) guid(orig string) string {
 	g := embyNumericID(orig)
 	if l.ids != nil {
-		l.ids[g] = orig
-		// 兼容旧版本缓存下来的 GUID 形式 ID：客户端没清缓存时仍能解析，
-		// 否则会一直拿旧 ID 请求并得到 {"Error":"Not Found"}
-		l.ids[embyGUID(orig)] = orig
+		l.mu.RLock()
+		_, ok := l.ids[g]
+		l.mu.RUnlock()
+		if !ok {
+			l.mu.Lock()
+			l.ids[g] = orig
+			// 兼容旧版本缓存下来的 GUID 形式 ID：客户端没清缓存时仍能解析，
+			// 否则会一直拿旧 ID 请求并得到 {"Error":"Not Found"}
+			l.ids[embyGUID(orig)] = orig
+			l.mu.Unlock()
+		}
 	}
 	return g
 }
@@ -313,7 +335,10 @@ func (l *embyLibrary) guid(orig string) string {
 func (l *embyLibrary) origID(id string) string {
 	id = strings.TrimSpace(id)
 	if l.ids != nil {
-		if orig, ok := l.ids[id]; ok {
+		l.mu.RLock()
+		orig, ok := l.ids[id]
+		l.mu.RUnlock()
+		if ok {
 			return orig
 		}
 	}
@@ -460,6 +485,9 @@ func (l *embyLibrary) seriesList() []*embySeries {
 }
 
 func (l *embyLibrary) seriesByKey(key string) *embySeries {
+	if l.seriesByKeyMap != nil {
+		return l.seriesByKeyMap[key]
+	}
 	for _, s := range l.seriesList() {
 		if s.Key == key {
 			return s
@@ -569,8 +597,29 @@ func episodeSeasonOf(item *model.MediaItem, ep model.EpisodeInfo) int {
 	return 1
 }
 
-// episodesOf 返回某部剧（可按季过滤）的集列表
+func sortEpisodes(out []*embyEpisode) {
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Season != out[j].Season {
+			return out[i].Season < out[j].Season
+		}
+		return out[i].Index < out[j].Index
+	})
+}
+
+// episodesOf 返回某部剧（可按季过滤）的集列表，快照期已预构建索引。
 func (l *embyLibrary) episodesOf(seriesKey string, season int) []*embyEpisode {
+	if cached, ok := l.episodesCache[seriesKey]; ok {
+		if season <= 0 {
+			return cached
+		}
+		var out []*embyEpisode
+		for _, ep := range cached {
+			if ep.Season == season {
+				out = append(out, ep)
+			}
+		}
+		return out
+	}
 	var out []*embyEpisode
 	for i := range l.videos {
 		it := &l.videos[i]
@@ -619,12 +668,7 @@ func (l *embyLibrary) episodesOf(seriesKey string, season int) []*embyEpisode {
 			SeriesName: seriesNameOf(it),
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Season != out[j].Season {
-			return out[i].Season < out[j].Season
-		}
-		return out[i].Index < out[j].Index
-	})
+	sortEpisodes(out)
 	return out
 }
 
@@ -694,11 +738,13 @@ func (l *embyLibrary) findEpisode(id string) *embyEpisode {
 // 能唯一定位时补上季号；出现同号则退回旧的两段 ID（按任意季匹配，
 // 与原行为一致），避免把续播位置错标到别的季。
 func (l *embyLibrary) resumeEpisodeID(itemID uint, index int) string {
-	var it *model.MediaItem
-	for i := range l.videos {
-		if l.videos[i].ID == itemID {
-			it = &l.videos[i]
-			break
+	it := l.videoByID[itemID]
+	if it == nil && l.videoByID == nil {
+		for i := range l.videos {
+			if l.videos[i].ID == itemID {
+				it = &l.videos[i]
+				break
+			}
 		}
 	}
 	if it != nil && it.IsFolder {
@@ -796,6 +842,9 @@ func (l *embyLibrary) albums() []*embyAlbum {
 }
 
 func (l *embyLibrary) albumByKey(key string) *embyAlbum {
+	if l.albumByKeyMap != nil {
+		return l.albumByKeyMap[key]
+	}
 	for _, a := range l.albums() {
 		if a.Key == key {
 			return a
@@ -1140,10 +1189,8 @@ func (l *embyLibrary) songByID(id string) (*model.MediaItem, bool) {
 	if err != nil {
 		return nil, false
 	}
-	for i := range l.music {
-		if l.music[i].ID == uint(n) {
-			return &l.music[i], true
-		}
+	if it, ok := l.musicByID[uint(n)]; ok {
+		return it, true
 	}
 	item, err := db.GetMediaItemByID(uint(n))
 	if err != nil || !CanUserAccessItem(l.user, item) {
@@ -1271,7 +1318,31 @@ func (l *embyLibrary) rootItem() *embyItem {
 }
 
 // childrenOf 返回指定父级下的子项
+// childrenOf 返回子项 DTO，快照内缓存（DTO 构造含标签/版本计算，
+// 全库构造一次约秒级，不能每请求重做）。返回切片副本防排序污染缓存。
 func (l *embyLibrary) childrenOf(parentID string) []*embyItem {
+	key := l.origID(parentID)
+	l.mu.RLock()
+	cached, ok := l.childrenCache[key]
+	l.mu.RUnlock()
+	if ok {
+		out := make([]*embyItem, len(cached))
+		copy(out, cached)
+		return out
+	}
+	out := l.buildChildrenOf(parentID)
+	l.mu.Lock()
+	if l.childrenCache == nil {
+		l.childrenCache = map[string][]*embyItem{}
+	}
+	l.childrenCache[key] = out
+	l.mu.Unlock()
+	cp := make([]*embyItem, len(out))
+	copy(cp, out)
+	return cp
+}
+
+func (l *embyLibrary) buildChildrenOf(parentID string) []*embyItem {
 	parentID = l.origID(parentID)
 	switch {
 	case parentID == "" || parentID == "root":
@@ -1353,8 +1424,16 @@ func (l *embyLibrary) childrenOf(parentID string) []*embyItem {
 	return nil
 }
 
-// allItems 返回媒体库全部条目（用于搜索/递归）
+// allItems 返回媒体库全部条目（用于搜索/递归），DTO 列表快照内缓存。
 func (l *embyLibrary) allItems() []*embyItem {
+	l.mu.RLock()
+	cached, ok := l.childrenCache["\x00all"]
+	l.mu.RUnlock()
+	if ok {
+		out := make([]*embyItem, len(cached))
+		copy(out, cached)
+		return out
+	}
 	var out []*embyItem
 	for _, g := range l.movieGroups() {
 		if g.Representative != nil {
@@ -1367,7 +1446,15 @@ func (l *embyLibrary) allItems() []*embyItem {
 	for i := range l.music {
 		out = append(out, l.songItem(&l.music[i]))
 	}
-	return out
+	l.mu.Lock()
+	if l.childrenCache == nil {
+		l.childrenCache = map[string][]*embyItem{}
+	}
+	l.childrenCache["\x00all"] = out
+	l.mu.Unlock()
+	cp := make([]*embyItem, len(out))
+	copy(cp, out)
+	return cp
 }
 
 // embySplitCSV 解析 Emby 的逗号分隔参数，同时兼容 | 分隔
@@ -1526,7 +1613,18 @@ func filterEmbyItems(items []*embyItem, c *gin.Context) []*embyItem {
 }
 
 // embyLibraryFacets 汇总当前媒体库可用的类型/标签/年份筛选值。
+type embyFacets struct {
+	genres, tags []string
+	years        []int
+}
+
 func embyLibraryFacets(lib *embyLibrary) (genres, tags []string, years []int) {
+	if lib.facetsCache != nil {
+		return lib.facetsCache.genres, lib.facetsCache.tags, lib.facetsCache.years
+	}
+	defer func() {
+		lib.facetsCache = &embyFacets{genres: genres, tags: tags, years: years}
+	}()
 	genreSeen := map[string]bool{}
 	tagSeen := map[string]bool{}
 	yearSeen := map[int]bool{}
@@ -1851,10 +1949,12 @@ func (l *embyLibrary) resolveItem(id string) (*embyItem, bool) {
 		if err != nil {
 			return nil, false
 		}
-		for i := range l.videos {
-			if l.videos[i].ID == uint(n) {
-				return l.movieItem(&l.videos[i]), true
-			}
+		if it, ok := l.videoByID[uint(n)]; ok {
+			return l.movieItem(it), true
+		}
+		// 快照指纹节流窗口内新入库条目：单行查 DB 兜底，不等重建
+		if it, err := db.GetMediaItemByID(uint(n)); err == nil && CanUserAccessItem(l.user, it) {
+			return l.movieItem(it), true
 		}
 	case strings.HasPrefix(id, "so-"):
 		if it, ok := l.songByID(id); ok {
@@ -1950,7 +2050,8 @@ func embyItemList(c *gin.Context, lib *embyLibrary, parentID string) {
 	sortEmbyItems(items, c.Query("SortBy"), c.Query("SortOrder"))
 	total := len(items)
 	start, limit := embyPaging(c)
-	items = embyPaginate(items, start, limit)
+	// 先分页再裁剪：只对本页 DTO 做 Fields 副本
+	items = embyTrimFields(embyPaginate(items, start, limit), c.Query("Fields"))
 	c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: total, StartIndex: start})
 }
 
@@ -1959,7 +2060,7 @@ func embyChildren(c *gin.Context, lib *embyLibrary, parentID string) {
 	items = filterEmbyItems(items, c)
 	start, limit := embyPaging(c)
 	total := len(items)
-	c.JSON(200, embyQueryResult{Items: embyPaginate(items, start, limit), TotalRecordCount: total, StartIndex: start})
+	c.JSON(200, embyQueryResult{Items: embyTrimFields(embyPaginate(items, start, limit), c.Query("Fields")), TotalRecordCount: total, StartIndex: start})
 }
 
 func embyLatest(c *gin.Context, lib *embyLibrary) {
@@ -1968,7 +2069,7 @@ func embyLatest(c *gin.Context, lib *embyLibrary) {
 		items := filterEmbyItems(lib.childrenOf(pid), c)
 		sort.SliceStable(items, func(i, j int) bool { return items[i].DateCreated > items[j].DateCreated })
 		_, limit := embyPaging(c)
-		c.JSON(200, embyPaginate(items, 0, limit))
+		c.JSON(200, embyTrimFields(embyPaginate(items, 0, limit), c.Query("Fields")))
 		return
 	}
 	var items []*embyItem
@@ -1988,16 +2089,19 @@ func embyLatest(c *gin.Context, lib *embyLibrary) {
 		}
 	}
 	if MediaTypeEnabled(model.MediaTypeMusic) {
-		sort.Slice(lib.music, func(i, j int) bool { return lib.music[i].CreatedAt.After(lib.music[j].CreatedAt) })
-		for i := range lib.music {
-			items = append(items, lib.songItem(&lib.music[i]))
+		// 快照共享切片不可原地排序，复制后排
+		music := make([]model.MediaItem, len(lib.music))
+		copy(music, lib.music)
+		sort.Slice(music, func(i, j int) bool { return music[i].CreatedAt.After(music[j].CreatedAt) })
+		for i := range music {
+			items = append(items, lib.songItem(&music[i]))
 			if len(items) >= 100 {
 				break
 			}
 		}
 	}
 	_, limit := embyPaging(c)
-	c.JSON(200, embyPaginate(items, 0, limit))
+	c.JSON(200, embyTrimFields(embyPaginate(items, 0, limit), c.Query("Fields")))
 }
 
 func embyResume(c *gin.Context, lib *embyLibrary) {
@@ -2107,12 +2211,17 @@ func embyShows(c *gin.Context, user *model.User, segs, lower []string, method st
 func embyNextUp(c *gin.Context, lib *embyLibrary) {
 	var items []*embyItem
 	seriesFilter := strings.TrimPrefix(lib.origID(c.Query("SeriesId")), "sr-")
+	// 续播记录只查一次（旧实现每剧查一次 DB，剧数增长即线性放大）
+	var resumeRows []model.MediaUserData
+	if lib.user != nil {
+		resumeRows, _ = db.ListMediaResume(lib.user.ID, 200)
+	}
 	for _, s := range lib.seriesList() {
 		if seriesFilter != "" && s.Key != seriesFilter {
 			continue
 		}
 		if lib.user != nil {
-			if rows, err := db.ListMediaResume(lib.user.ID, 200); err == nil {
+			if rows := resumeRows; rows != nil {
 				nextIdx := -1
 				for _, row := range rows {
 					if lib.seriesKeyOf(&model.MediaItem{ScrapedName: s.Name, ScanPathID: s.Items[0].ScanPathID, VideoType: s.Items[0].VideoType}) == s.Key &&

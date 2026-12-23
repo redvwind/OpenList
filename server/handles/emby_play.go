@@ -87,10 +87,11 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		if err != nil {
 			return nil, false
 		}
-		for i := range l.videos {
-			if l.videos[i].ID == uint(n) {
-				return playTargetForMovieItem(&l.videos[i], l.movieGroupRepresentativeItemID(l.videos[i].ID)), true
-			}
+		if it, ok := l.videoByID[uint(n)]; ok {
+			return playTargetForMovieItem(it, l.movieGroupRepresentativeItemID(it.ID)), true
+		}
+		if it, err := db.GetMediaItemByID(uint(n)); err == nil && CanUserAccessItem(l.user, it) {
+			return playTargetForMovieItem(it, l.movieGroupRepresentativeItemID(it.ID)), true
 		}
 	case strings.HasPrefix(id, "so-"):
 		it, ok := l.songByID(id)
@@ -757,6 +758,7 @@ func applyProgress(user *model.User, target *embyPlayTarget, position int64, pla
 	now := time.Now()
 	d.LastPlayedAt = &now
 	_ = db.SaveMediaUserData(d)
+	refreshEmbySnapshotUserData(user, d)
 }
 
 func embySetPlayed(c *gin.Context, user *model.User, id string, played bool) {
@@ -786,6 +788,7 @@ func embySetPlayed(c *gin.Context, user *model.User, id string, played bool) {
 	now := time.Now()
 	d.LastPlayedAt = &now
 	_ = db.SaveMediaUserData(d)
+	refreshEmbySnapshotUserData(user, d)
 	c.JSON(200, gin.H{
 		"PlaybackPositionTicks": d.PositionTicks,
 		"PlayCount":             d.PlayCount,
@@ -827,6 +830,7 @@ func embyMarkContainerPlayed(c *gin.Context, user *model.User, lib *embyLibrary,
 			d.PlayCount = 0
 		}
 		_ = db.SaveMediaUserData(d)
+		refreshEmbySnapshotUserData(user, d)
 	}
 	c.Status(204)
 }
@@ -844,6 +848,7 @@ func embySetFavorite(c *gin.Context, user *model.User, id string, fav bool) {
 	}
 	d.IsFavorite = fav
 	_ = db.SaveMediaUserData(d)
+	refreshEmbySnapshotUserData(user, d)
 	c.JSON(200, gin.H{
 		"PlaybackPositionTicks": d.PositionTicks,
 		"PlayCount":             d.PlayCount,
@@ -882,6 +887,7 @@ func embyUpdateUserData(c *gin.Context, user *model.User, id string) {
 		d.PlayCount = int(v)
 	}
 	_ = db.SaveMediaUserData(d)
+	refreshEmbySnapshotUserData(user, d)
 	c.JSON(200, gin.H{
 		"PlaybackPositionTicks": d.PositionTicks,
 		"PlayCount":             d.PlayCount,

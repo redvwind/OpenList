@@ -709,7 +709,19 @@ const embyWebNoticeHTML = `<!doctype html>
 // ==================== 请求分发 ====================
 
 // EmbyAPI Emby 兼容 API 入口，兼容 /@emby 与 /@mediabrowser 前缀，路径大小写不敏感
+// EmbyAPI 入口：JSON 响应 gzip（流/图片/字幕路径不缓冲）。
 func EmbyAPI(c *gin.Context) {
+	raw := strings.ToLower(c.Param("path"))
+	if c.Request.Method == "GET" && !strings.Contains(raw, "/stream") &&
+		!strings.Contains(raw, "/images") && !strings.Contains(raw, "/subtitles") &&
+		!strings.Contains(raw, "/download") {
+		embyGzipMiddleware(embyAPIInner)(c)
+		return
+	}
+	embyAPIInner(c)
+}
+
+func embyAPIInner(c *gin.Context) {
 	if !MediaEmbyEnabled() {
 		c.AbortWithStatus(404)
 		return

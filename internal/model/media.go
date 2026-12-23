@@ -49,7 +49,7 @@ type MediaItem struct {
 	// JSON 标签继续保持媒体 API 的字段命名约定。
 	ID        uint           `gorm:"primarykey"           json:"id"`
 	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	UpdatedAt time.Time      `gorm:"index"                json:"updated_at"` // 快照指纹 MAX(updated_at) 走索引
 	DeletedAt gorm.DeletedAt `gorm:"index"                json:"-"`
 	// 基础信息
 	MediaType  MediaType `gorm:"size:32;index;not null"  json:"media_type"`
@@ -82,7 +82,7 @@ type MediaItem struct {
 	Reviews          string `gorm:"type:text"               json:"reviews"` // 用户评价，JSON数组字符串
 
 	// 外部ID（用于刮削关联）
-	ExternalID string `json:"external_id"` // TMDB ID / Discogs ID / 豆瓣ID
+	ExternalID string `gorm:"size:64;index" json:"external_id"` // TMDB ID / Discogs ID / 豆瓣ID
 
 	// 音乐专属字段
 	AlbumName   string `gorm:"size:191;uniqueIndex:idx_media_folder_file_album" json:"album_name"` // 所属专辑名
