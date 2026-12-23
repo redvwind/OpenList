@@ -353,14 +353,18 @@ type embyQueryResult struct {
 }
 
 type embyUserDto struct {
-	Name                  string
-	ServerId              string
-	Id                    string
-	HasPassword           bool
-	HasConfiguredPassword bool
-	Configuration         map[string]any
-	Policy                map[string]any
-	PrimaryImageTag       string `json:",omitempty"`
+	Name                      string
+	ServerId                  string
+	ServerName                string
+	Id                        string
+	HasPassword               bool
+	HasConfiguredPassword     bool
+	HasConfiguredEasyPassword bool
+	EnableAutoLogin           bool
+	Configuration             map[string]any
+	Policy                    map[string]any
+	PrimaryImageTag           string `json:",omitempty"`
+	PrimaryImageAspectRatio   float64
 	// DateTime? 字段空值必须省略
 	LastLoginDate    string `json:",omitempty"`
 	LastActivityDate string `json:",omitempty"`
@@ -478,13 +482,35 @@ func embyRequestToken(c *gin.Context) string {
 // Authorization: Emby ... 里，Jellyfin 等则使用 X-Emby-Authorization，
 // 因此后者缺失时回退到前者。
 func embyAuthInfo(c *gin.Context) map[string]string {
+	out := map[string]string{}
 	if v := c.GetHeader("X-Emby-Authorization"); v != "" {
-		return embyParseAuthHeader(v)
+		out = embyParseAuthHeader(v)
+	} else if v, ok := embyAuthorizationValue(c.GetHeader("Authorization")); ok {
+		out = embyParseAuthHeader(v)
 	}
-	if v, ok := embyAuthorizationValue(c.GetHeader("Authorization")); ok {
-		return embyParseAuthHeader(v)
+	// 部分客户端（如网易爆米花 Filmly）不用 Authorization 头，
+	// 而是把设备信息放在独立的 X-Emby-* 头 / query 里，逐项补齐。
+	for key, sources := range map[string][]string{
+		"client":   {"X-Emby-Client"},
+		"device":   {"X-Emby-Device-Name", "X-Emby-Device"},
+		"deviceid": {"X-Emby-Device-Id", "X-Emby-DeviceId"},
+		"version":  {"X-Emby-Client-Version", "X-Emby-Version"},
+	} {
+		if out[key] != "" {
+			continue
+		}
+		for _, h := range sources {
+			if v := c.GetHeader(h); v != "" {
+				out[key] = v
+				break
+			}
+			if v := c.Query(h); v != "" {
+				out[key] = v
+				break
+			}
+		}
 	}
-	return map[string]string{}
+	return out
 }
 
 // embyAuth 解析请求身份，token 可以是设备会话令牌或媒体应用密钥
@@ -642,16 +668,22 @@ func embyUserDtoOf(u *model.User) *embyUserDto {
 		"AuthenticationProviderId":        "Default",
 		"PasswordResetProviderId":         "Default",
 	}
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.0000000Z")
 	return &embyUserDto{
-		Name:                  u.Username,
-		ServerId:              embyServerID(),
-		Id:                    embyUserGUID(u.ID),
-		HasPassword:           u.PwdHash != "",
-		HasConfiguredPassword: u.PwdHash != "",
-		Configuration:         embyUserConfiguration(),
-		Policy:                policy,
-		IsAdministrator:       u.IsAdmin(),
-		IsDisabled:            u.Disabled,
+		Name:                      u.Username,
+		ServerId:                  embyServerID(),
+		ServerName:                "OpenList",
+		Id:                        embyUserGUID(u.ID),
+		HasPassword:               u.PwdHash != "",
+		HasConfiguredPassword:     u.PwdHash != "",
+		HasConfiguredEasyPassword: false,
+		EnableAutoLogin:           false,
+		Configuration:             embyUserConfiguration(),
+		Policy:                    policy,
+		LastLoginDate:             now,
+		LastActivityDate:          now,
+		IsAdministrator:           u.IsAdmin(),
+		IsDisabled:                u.Disabled,
 	}
 }
 
@@ -1188,8 +1220,57 @@ func embyCompleteAuth(c *gin.Context, user *model.User, pw string) {
 		LastSeenAt: time.Now(),
 	}
 	_ = db.CreateEmbyDevice(dev)
+	// AuthenticationResult 必须含 SessionInfo：真实 Emby 固定返回
+	// {User, SessionInfo, AccessToken, ServerId}，缺失时严格解析的
+	// 客户端（如网易爆米花 Filmly）会把 200 登录当作连接错误反复重试。
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.0000000Z")
+	sessionID := dev.DeviceID
+	if sessionID == "" {
+		sessionID = embyUserGUID(user.ID)
+	}
 	c.JSON(200, gin.H{
-		"User":        embyUserDtoOf(user),
+		"User": embyUserDtoOf(user),
+		"SessionInfo": gin.H{
+			"PlayState": gin.H{
+				"CanSeek":       false,
+				"IsPaused":      false,
+				"IsMuted":       false,
+				"RepeatMode":    "RepeatNone",
+				"ShuffleMode":   "Sorted",
+				"PlaybackOrder": "Default",
+			},
+			"AdditionalUsers": []any{},
+			"Capabilities": gin.H{
+				"PlayableMediaTypes":           []string{"Video", "Audio"},
+				"SupportedCommands":            []string{},
+				"SupportsMediaControl":         false,
+				"SupportsPersistentIdentifier": true,
+				"SupportsSync":                 false,
+			},
+			"RemoteEndPoint":           c.ClientIP(),
+			"PlayableMediaTypes":       []string{"Video", "Audio"},
+			"Id":                       sessionID,
+			"UserId":                   embyUserGUID(user.ID),
+			"UserName":                 user.Username,
+			"Client":                   dev.Client,
+			"LastActivityDate":         now,
+			"LastPlaybackCheckIn":      now,
+			"DeviceName":               dev.DeviceName,
+			"DeviceId":                 dev.DeviceID,
+			"ApplicationVersion":       dev.Version,
+			"IsActive":                 true,
+			"SupportsRemoteControl":    false,
+			"NowPlayingItem":           nil,
+			"ServerId":                 embyServerID(),
+			"UserPrimaryImageTag":      "",
+			"HasCustomDeviceName":      dev.DeviceName != "",
+			"SupportedCommands":        []string{},
+			"TranscodingInfo":          nil,
+			"NowViewingItem":           nil,
+			"DeviceType":               "",
+			"NowPlayingQueue":          []any{},
+			"NowPlayingQueueFullItems": []any{},
+		},
 		"AccessToken": token,
 		"ServerId":    embyServerID(),
 	})
