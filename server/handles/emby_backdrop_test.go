@@ -88,6 +88,13 @@ func TestRewriteImageProxy(t *testing.T) {
 	if got := rewriteImageProxy("https://image.tmdb.org/t/p/w500/a.jpg"); got != "https://img.example.com/t/p/w500/a.jpg" {
 		t.Fatalf("base without trailing slash got %q", got)
 	}
+
+	// 同域路径根地址：生成相对重定向，前置 CDN 按路径回源 TMDB，
+	// 图片流量不经源站，也兼容不跟随跨域重定向的客户端。
+	setEmbySecuritySetting(conf.MediaImageProxyBase, "/img")
+	if got := rewriteImageProxy("https://image.tmdb.org/t/p/w500/a.jpg"); got != "/img/t/p/w500/a.jpg" {
+		t.Fatalf("same-origin path base got %q", got)
+	}
 }
 
 func TestServeEmbyImageBackdrop(t *testing.T) {
@@ -122,38 +129,5 @@ func TestServeEmbyImageBackdrop(t *testing.T) {
 				t.Fatalf("Location = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestServeRemoteEmbyImageDirect(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	jpeg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0}
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write(jpeg)
-	}))
-	defer up.Close()
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodGet, "/Items/1/Images/Primary", nil)
-	if !serveRemoteEmbyImage(c, up.URL+"/t/p/w500/a.jpg") {
-		t.Fatal("serveRemoteEmbyImage returned false")
-	}
-	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/jpeg" {
-		t.Fatalf("code=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
-	}
-	if cc := rec.Header().Get("Cache-Control"); cc == "" {
-		t.Fatal("missing Cache-Control")
-	}
-	// 非图片内容应拒绝（回落 302）
-	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("<html>nope</html>"))
-	}))
-	defer bad.Close()
-	rec2 := httptest.NewRecorder()
-	c2, _ := gin.CreateTestContext(rec2)
-	c2.Request = httptest.NewRequest(http.MethodGet, "/Items/1/Images/Primary", nil)
-	if serveRemoteEmbyImage(c2, bad.URL) {
-		t.Fatal("non-image should be rejected")
 	}
 }
