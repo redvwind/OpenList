@@ -60,6 +60,25 @@ func TestEmbyItemBackdropTags(t *testing.T) {
 	}
 }
 
+func TestEmbyAnonImageStatus(t *testing.T) {
+	cases := []struct {
+		wantTag string
+		gotTag  string
+		want    int
+	}{
+		{"", "", 404},         // 未刮削无封面：404 而非 401，避免客户端重试
+		{"", "anything", 404}, // 无图时 tag 无意义
+		{"abc123", "", 401},   // 有图无 tag：保持能力校验
+		{"abc123", "wrong", 401},
+		{"abc123", "abc123", 0},
+	}
+	for _, tc := range cases {
+		if got := embyAnonImageStatus(tc.wantTag, tc.gotTag); got != tc.want {
+			t.Errorf("embyAnonImageStatus(%q, %q) = %d, want %d", tc.wantTag, tc.gotTag, got, tc.want)
+		}
+	}
+}
+
 func TestRewriteImageProxy(t *testing.T) {
 	setupEmbySecurityTest(t)
 
