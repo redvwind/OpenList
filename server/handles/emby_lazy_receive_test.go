@@ -12,7 +12,7 @@ import (
 )
 
 func TestLazyReceiveTargetPath(t *testing.T) {
-	const mount = "/115/MuseMedia/_share-pilot"
+	const mount = "/115/share-mount"
 	cases := []struct {
 		name      string
 		shareCode string
@@ -22,25 +22,25 @@ func TestLazyReceiveTargetPath(t *testing.T) {
 		{
 			name:      "nested",
 			shareCode: "abc123",
-			rawPath:   "/115/MuseMedia/_share-pilot/电影/2024/片名.mkv",
-			want:      "/115/MuseMedia/_Inbox/lazy-receive/abc123/电影/2024/片名.mkv",
+			rawPath:   "/115/share-mount/电影/2024/片名.mkv",
+			want:      "/115/_Inbox/lazy-receive/abc123/电影/2024/片名.mkv",
 		},
 		{
 			name:      "root file",
 			shareCode: "abc123",
-			rawPath:   "/115/MuseMedia/_share-pilot/movie.mkv",
-			want:      "/115/MuseMedia/_Inbox/lazy-receive/abc123/movie.mkv",
+			rawPath:   "/115/share-mount/movie.mkv",
+			want:      "/115/_Inbox/lazy-receive/abc123/movie.mkv",
 		},
 		{
 			name:      "special chars preserved",
 			shareCode: "abc123",
-			rawPath:   "/115/MuseMedia/_share-pilot/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
-			want:      "/115/MuseMedia/_Inbox/lazy-receive/abc123/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
+			rawPath:   "/115/share-mount/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
+			want:      "/115/_Inbox/lazy-receive/abc123/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := lazyReceiveTargetPath(mount, tc.shareCode, tc.rawPath)
+			got, err := lazyReceiveTargetPath(defaultEmbyLazyReceiveBase, mount, tc.shareCode, tc.rawPath)
 			if err != nil {
 				t.Fatalf("lazyReceiveTargetPath() error = %v", err)
 			}
@@ -50,10 +50,10 @@ func TestLazyReceiveTargetPath(t *testing.T) {
 		})
 	}
 
-	if _, err := lazyReceiveTargetPath(mount, "abc123", "/115/Other/file.mkv"); err == nil {
+	if _, err := lazyReceiveTargetPath(defaultEmbyLazyReceiveBase, mount, "abc123", "/115/Other/file.mkv"); err == nil {
 		t.Errorf("lazyReceiveTargetPath() outside mount: want error, got nil")
 	}
-	if _, err := lazyReceiveTargetPath(mount, "", mount+"/file.mkv"); err == nil {
+	if _, err := lazyReceiveTargetPath(defaultEmbyLazyReceiveBase, mount, "", mount+"/file.mkv"); err == nil {
 		t.Errorf("lazyReceiveTargetPath() empty shareCode: want error, got nil")
 	}
 }
@@ -83,13 +83,14 @@ func testLazyReceiveDeps(received *atomic.Bool, receiveCalls *atomic.Int32, rece
 		},
 		pollInterval: time.Millisecond,
 		pollTimeout:  time.Second,
+		base:         defaultEmbyLazyReceiveBase,
 	}
 }
 
 func TestLazyReceiveFileConcurrentDedupe(t *testing.T) {
-	const mount = "/115/MuseMedia/_share-pilot"
+	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.mkv"
-	want := "/115/MuseMedia/_Inbox/lazy-receive/cc1/dir/file.mkv"
+	want := "/115/_Inbox/lazy-receive/cc1/dir/file.mkv"
 
 	var received atomic.Bool
 	var receiveCalls atomic.Int32
@@ -148,7 +149,7 @@ func TestLazyReceiveFileConcurrentDedupe(t *testing.T) {
 }
 
 func TestLazyReceiveFileFailureNotCached(t *testing.T) {
-	const mount = "/115/MuseMedia/_share-pilot"
+	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.mkv"
 
 	var received atomic.Bool
@@ -175,7 +176,7 @@ func TestLazyReceiveFileFailureNotCached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second lazyReceiveFile() error = %v, want success", err)
 	}
-	want := "/115/MuseMedia/_Inbox/lazy-receive/cc2/dir/file.mkv"
+	want := "/115/_Inbox/lazy-receive/cc2/dir/file.mkv"
 	if got != want {
 		t.Errorf("second lazyReceiveFile() = %q, want %q", got, want)
 	}
@@ -185,9 +186,9 @@ func TestLazyReceiveFileFailureNotCached(t *testing.T) {
 }
 
 func TestLazyReceiveFileReusesExisting(t *testing.T) {
-	const mount = "/115/MuseMedia/_share-pilot"
+	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.mkv"
-	want := "/115/MuseMedia/_Inbox/lazy-receive/cc3/dir/file.mkv"
+	want := "/115/_Inbox/lazy-receive/cc3/dir/file.mkv"
 
 	var received atomic.Bool
 	received.Store(true)

@@ -1504,10 +1504,6 @@ func filterEmbyItems(items []*embyItem, c *gin.Context) []*embyItem {
 	return out
 }
 
-func embyTypeMatches(itemType, wanted string) bool {
-	return embyInList(embySplitCSV(wanted), itemType)
-}
-
 // embyLibraryFacets 汇总当前媒体库可用的类型/标签/年份筛选值。
 func embyLibraryFacets(lib *embyLibrary) (genres, tags []string, years []int) {
 	genreSeen := map[string]bool{}

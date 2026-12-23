@@ -20,6 +20,11 @@
 - [CODE OF CONDUCT](./CODE_OF_CONDUCT.md)
 - [LICENSE](./LICENSE)
 
+## Fork 改动说明 / Fork Changes
+
+- 中文：本 fork 相对上游 OpenList 的全部改动见 [docs/FORK.md](docs/FORK.md)。
+- English: See [docs/FORK.md](docs/FORK.md) for all changes in this fork relative to upstream OpenList.
+
 ## Disclaimer
 
 OpenList is an open-source project independently maintained by the OpenList Team, following the AGPL-3.0 license and committed to maintaining complete code openness and modification transparency.

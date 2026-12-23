@@ -99,22 +99,15 @@ func matchExternalSubtitles(videoName string, entries []string) []externalSubtit
 	return out
 }
 
-// parseSubtitleLanguage 从字幕文件名去掉视频名后的后缀段解析语言。
-// 繁体标记优先判断，避免 zh.hant 被误判为简体。
-func parseSubtitleLanguage(suffix string) string {
-	suffix = strings.TrimSpace(suffix)
-	if suffix == "" {
-		return "und"
-	}
-	fields := strings.FieldsFunc(strings.ToLower(suffix), func(r rune) bool {
-		return r == '.' || r == '-' || r == '_' || r == '&' || r == ' ' || r == '+'
-	})
-	for _, tok := range fields {
+// matchSubtitleLanguageTokens 按「繁体优先，其次中文/英语/日语/韩语」把
+// 已拆分的语言标记映射为 chi/cht/eng/jpn/kor；无法识别时返回空串。
+func matchSubtitleLanguageTokens(tokens []string) string {
+	for _, tok := range tokens {
 		if subtitleLangTraditional[tok] {
 			return "cht"
 		}
 	}
-	for _, tok := range fields {
+	for _, tok := range tokens {
 		switch {
 		case subtitleLangChinese[tok]:
 			return "chi"
@@ -125,6 +118,22 @@ func parseSubtitleLanguage(suffix string) string {
 		case subtitleLangKorean[tok]:
 			return "kor"
 		}
+	}
+	return ""
+}
+
+// parseSubtitleLanguage 从字幕文件名去掉视频名后的后缀段解析语言。
+// 繁体标记优先判断，避免 zh.hant 被误判为简体。
+func parseSubtitleLanguage(suffix string) string {
+	suffix = strings.TrimSpace(suffix)
+	if suffix == "" {
+		return "und"
+	}
+	fields := strings.FieldsFunc(strings.ToLower(suffix), func(r rune) bool {
+		return r == '.' || r == '-' || r == '_' || r == '&' || r == ' ' || r == '+'
+	})
+	if lang := matchSubtitleLanguageTokens(fields); lang != "" {
+		return lang
 	}
 	return "und"
 }
@@ -280,7 +289,7 @@ func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []exter
 
 // appendExternalSubtitleStreams 把外挂字幕作为 Subtitle 流追加到 MediaStreams 末尾。
 // DeliveryUrl 里同时携带外挂字幕相对序号 sub=N，便于字幕接口直接定位。
-func appendExternalSubtitleStreams(source *embyMediaSource, subs []externalSubtitle, api, id, token string) {
+func appendExternalSubtitleStreams(source *embyMediaSource, subs []externalSubtitle, id, token string) {
 	for rel, sub := range subs {
 		idx := len(source.MediaStreams)
 		q := url.Values{}
@@ -290,7 +299,6 @@ func appendExternalSubtitleStreams(source *embyMediaSource, subs []externalSubti
 		}
 		// DeliveryUrl 用相对路径（官方 Emby/Jellyfin 格式）：客户端会拼到服务器
 		// 基地址（.../@emby）后面；给绝对 URL 时 Moonfin 拼出双重地址导致取不到字幕。
-		_ = api
 		deliveryURL := fmt.Sprintf("/Videos/%s/%s/Subtitles/%d/Stream.%s?%s",
 			id, id, idx, sub.Ext, q.Encode())
 		source.MediaStreams = append(source.MediaStreams, embyMediaStream{
@@ -317,23 +325,8 @@ func subtitleLangNormalized(lang string) string {
 	tokens := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == '.' || r == '-' || r == '_' || r == ' '
 	})
-	// 先判断繁体，zh-hant / zh-tw 这类组合标记优先归为 cht
-	for _, tok := range tokens {
-		if subtitleLangTraditional[tok] {
-			return "cht"
-		}
-	}
-	for _, tok := range tokens {
-		switch {
-		case subtitleLangChinese[tok]:
-			return "chi"
-		case subtitleLangEnglish[tok]:
-			return "eng"
-		case subtitleLangJapanese[tok]:
-			return "jpn"
-		case subtitleLangKorean[tok]:
-			return "kor"
-		}
+	if lang := matchSubtitleLanguageTokens(tokens); lang != "" {
+		return lang
 	}
 	return raw
 }

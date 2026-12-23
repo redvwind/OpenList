@@ -68,13 +68,13 @@ func TestRewriteImageProxy(t *testing.T) {
 		t.Fatalf("empty proxy base got %q", got)
 	}
 
-	setEmbySecuritySetting(conf.MediaImageProxyBase, "https://img.vwind.win/")
+	setEmbySecuritySetting(conf.MediaImageProxyBase, "https://img.example.com/")
 	cases := []struct {
 		in   string
 		want string
 	}{
-		{"https://image.tmdb.org/t/p/w500/a.jpg", "https://img.vwind.win/t/p/w500/a.jpg"},
-		{"https://image.tmdb.org/t/p/w1280/b.jpg?v=1", "https://img.vwind.win/t/p/w1280/b.jpg?v=1"},
+		{"https://image.tmdb.org/t/p/w500/a.jpg", "https://img.example.com/t/p/w500/a.jpg"},
+		{"https://image.tmdb.org/t/p/w1280/b.jpg?v=1", "https://img.example.com/t/p/w1280/b.jpg?v=1"},
 		{"https://example.com/t/p/w500/a.jpg", "https://example.com/t/p/w500/a.jpg"},
 		{"https://image.tmdb.org.evil.com/t/p/w500/a.jpg", "https://image.tmdb.org.evil.com/t/p/w500/a.jpg"},
 	}
@@ -84,8 +84,8 @@ func TestRewriteImageProxy(t *testing.T) {
 		}
 	}
 
-	setEmbySecuritySetting(conf.MediaImageProxyBase, "https://img.vwind.win")
-	if got := rewriteImageProxy("https://image.tmdb.org/t/p/w500/a.jpg"); got != "https://img.vwind.win/t/p/w500/a.jpg" {
+	setEmbySecuritySetting(conf.MediaImageProxyBase, "https://img.example.com")
+	if got := rewriteImageProxy("https://image.tmdb.org/t/p/w500/a.jpg"); got != "https://img.example.com/t/p/w500/a.jpg" {
 		t.Fatalf("base without trailing slash got %q", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestRewriteImageProxy(t *testing.T) {
 func TestServeEmbyImageBackdrop(t *testing.T) {
 	setupEmbySecurityTest(t)
 	gin.SetMode(gin.TestMode)
-	setEmbySecuritySetting(conf.MediaImageProxyBase, "https://img.vwind.win")
+	setEmbySecuritySetting(conf.MediaImageProxyBase, "https://img.example.com")
 
 	item := &model.MediaItem{
 		Cover:    "https://image.tmdb.org/t/p/w500/poster.jpg",
@@ -105,9 +105,9 @@ func TestServeEmbyImageBackdrop(t *testing.T) {
 		imageType string
 		want      string
 	}{
-		{"backdrop", item, "Backdrop", "https://img.vwind.win/t/p/w1280/backdrop.jpg"},
-		{"primary uses cover", item, "Primary", "https://img.vwind.win/t/p/w500/poster.jpg"},
-		{"backdrop fallback cover", &model.MediaItem{Cover: item.Cover}, "Backdrop", "https://img.vwind.win/t/p/w500/poster.jpg"},
+		{"backdrop", item, "Backdrop", "https://img.example.com/t/p/w1280/backdrop.jpg"},
+		{"primary uses cover", item, "Primary", "https://img.example.com/t/p/w500/poster.jpg"},
+		{"backdrop fallback cover", &model.MediaItem{Cover: item.Cover}, "Backdrop", "https://img.example.com/t/p/w500/poster.jpg"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

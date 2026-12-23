@@ -8,23 +8,32 @@ import (
 	"sync"
 	"time"
 
-	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
 	share115 "github.com/OpenListTeam/OpenList/v4/drivers/115_share"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
-	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	log "github.com/sirupsen/logrus"
 )
 
 const (
-	// embyLazyReceiveBase 是 lazy receive 的固定落盘根目录，位于 115 Open 挂载下。
-	embyLazyReceiveBase = "/115/MuseMedia/_Inbox/lazy-receive"
+	// defaultEmbyLazyReceiveBase 是 lazy receive 默认落盘根目录，位于 115 Open 挂载下。
+	defaultEmbyLazyReceiveBase = "/115/_Inbox/lazy-receive"
 	// embyLazyReceivePollInterval 与 embyLazyReceivePollTimeout 控制 115 落盘后的
 	// 一致性轮询（最多约 60s，间隔 2.5s）。
 	embyLazyReceivePollInterval = 2500 * time.Millisecond
 	embyLazyReceivePollTimeout  = 60 * time.Second
 )
+
+// embyLazyReceiveBase 返回当前配置的 lazy receive 落盘根目录（已规范化）。
+func embyLazyReceiveBase() string {
+	base := strings.TrimSpace(setting.GetStr(conf.MediaLazyReceiveBase, defaultEmbyLazyReceiveBase))
+	if base == "" {
+		base = defaultEmbyLazyReceiveBase
+	}
+	return utils.FixAndCleanPath(base)
+}
 
 // lazyReceiveDeps 是 lazy receive 核心逻辑的可注入依赖，便于单元测试。
 type lazyReceiveDeps struct {
@@ -35,9 +44,11 @@ type lazyReceiveDeps struct {
 	shareReceive  func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error
 	pollInterval  time.Duration
 	pollTimeout   time.Duration
+	// base 为空时使用设置项 media_lazy_receive_base（默认 defaultEmbyLazyReceiveBase）。
+	base string
 }
 
-// defaultLazyReceiveDeps 返回接入真实 fs / op / 115-ops 的依赖实现。
+// defaultLazyReceiveDeps 返回接入真实 fs / op / 115 ops 挂载的依赖实现。
 func defaultLazyReceiveDeps() lazyReceiveDeps {
 	return lazyReceiveDeps{
 		getSource: func(ctx context.Context, rawPath string) (model.Obj, error) {
@@ -51,13 +62,9 @@ func defaultLazyReceiveDeps() lazyReceiveDeps {
 		},
 		resolveTarget: resolveShareSaveTarget,
 		shareReceive: func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error {
-			storage, err := op.GetStorageByMountPath("/115-ops")
+			ops, err := media115OpsStorage()
 			if err != nil {
 				return err
-			}
-			ops, ok := storage.(*_115.Pan115)
-			if !ok {
-				return fmt.Errorf("/115-ops storage is not 115 Cloud driver")
 			}
 			return ops.ShareReceive(ctx, shareCode, receiveCode, fileIDs, cid)
 		},
@@ -66,10 +73,11 @@ func defaultLazyReceiveDeps() lazyReceiveDeps {
 	}
 }
 
-// lazyReceiveTargetPath 根据分享挂载路径、shareCode 与源文件虚拟路径构造确定性落盘路径：
-// /115/MuseMedia/_Inbox/lazy-receive/<shareCode>/<相对分享挂载的目录结构>/<文件名>。
+// lazyReceiveTargetPath 根据落盘根目录、分享挂载路径、shareCode 与源文件虚拟路径
+// 构造确定性落盘路径：
+// <base>/<shareCode>/<相对分享挂载的目录结构>/<文件名>。
 // 只做路径拼接与清理，不做 URL 编码，保留文件名中的特殊字符。
-func lazyReceiveTargetPath(mountPath, shareCode, rawPath string) (string, error) {
+func lazyReceiveTargetPath(base, mountPath, shareCode, rawPath string) (string, error) {
 	mount := utils.FixAndCleanPath(mountPath)
 	raw := utils.FixAndCleanPath(rawPath)
 	var rel string
@@ -87,7 +95,7 @@ func lazyReceiveTargetPath(mountPath, shareCode, rawPath string) (string, error)
 	if shareCode == "" {
 		return "", fmt.Errorf("empty share code")
 	}
-	return stdpath.Join(embyLazyReceiveBase, shareCode, rel), nil
+	return stdpath.Join(utils.FixAndCleanPath(base), shareCode, rel), nil
 }
 
 // lazyReceiveFileReady 判断落盘文件是否可用：非目录且大小 > 0，或与源文件大小一致。
@@ -142,10 +150,14 @@ func lazyReceiveOnce(ctx context.Context, key string, fn func(context.Context) (
 }
 
 // lazyReceiveFile 是 lazy receive 核心逻辑：检查目标是否已落盘，否则取源文件 ID，
-// 经 /115-ops 原生转存单文件到确定性目标目录，并轮询确认落盘。
+// 经 115 ops 挂载原生转存单文件到确定性目标目录，并轮询确认落盘。
 // 单次调用内不循环重试 receive；失败直接返回错误。
 func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receiveCode string, deps lazyReceiveDeps) (string, error) {
-	dstPath, err := lazyReceiveTargetPath(mountPath, shareCode, rawPath)
+	base := deps.base
+	if base == "" {
+		base = embyLazyReceiveBase()
+	}
+	dstPath, err := lazyReceiveTargetPath(base, mountPath, shareCode, rawPath)
 	if err != nil {
 		return "", fmt.Errorf("lazy receive: %w", err)
 	}
