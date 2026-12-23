@@ -9,6 +9,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 )
 
 // Emby 图片接口的进程内缓存。
@@ -37,6 +38,9 @@ const (
 type embyImageCacheEntry struct {
 	item    *model.MediaItem // nil 表示条目不存在（负缓存）
 	expires time.Time
+	// access 缓存该条目对不同用户范围的可见性（key 含用户 ID/base_path/角色），
+	// 与条目缓存同 TTL；权限判断本身要查媒体开关与目录 meta，逐图查会争用 DB。
+	access map[string]bool
 }
 
 type embyImageCacheState struct {
@@ -51,6 +55,9 @@ type embyImageCacheState struct {
 	// version 是上次指纹检查时的条目版本，versionChecked 节流检查频率
 	version        string
 	versionChecked time.Time
+	// guest 访客用户短缓存：匿名图片请求每张都要查访客是否启用
+	guest        *model.User
+	guestChecked time.Time
 }
 
 var embyImageCache = &embyImageCacheState{
@@ -68,6 +75,57 @@ func resetEmbyImageCache() {
 	embyImageCache.missing = map[string]time.Time{}
 	embyImageCache.version = ""
 	embyImageCache.versionChecked = time.Time{}
+	embyImageCache.guest = nil
+	embyImageCache.guestChecked = time.Time{}
+}
+
+// embyImageGuest 返回访客用户（30 秒缓存），nil 表示访客不存在/查询失败。
+func embyImageGuest() *model.User {
+	now := time.Now()
+	embyImageCache.mu.RLock()
+	if now.Sub(embyImageCache.guestChecked) < 30*time.Second {
+		guest := embyImageCache.guest
+		embyImageCache.mu.RUnlock()
+		return guest
+	}
+	embyImageCache.mu.RUnlock()
+	guest, err := op.GetGuest()
+	if err != nil {
+		guest = nil
+	}
+	embyImageCache.mu.Lock()
+	embyImageCache.guest = guest
+	embyImageCache.guestChecked = now
+	embyImageCache.mu.Unlock()
+	return guest
+}
+
+// embyImageCanAccess 带缓存的条目可见性判断，缓存随条目缓存失效。
+func embyImageCanAccess(user *model.User, item *model.MediaItem) bool {
+	if user == nil || item == nil {
+		return false
+	}
+	key := fmt.Sprintf("%d|%s|%d|%v", user.ID, user.BasePath, user.Role, user.Disabled)
+	now := time.Now()
+	embyImageCache.mu.RLock()
+	if entry, ok := embyImageCache.items[item.ID]; ok && now.Before(entry.expires) {
+		if allowed, ok := entry.access[key]; ok {
+			embyImageCache.mu.RUnlock()
+			return allowed
+		}
+	}
+	embyImageCache.mu.RUnlock()
+	allowed := CanUserAccessItem(user, item)
+	embyImageCache.mu.Lock()
+	if entry, ok := embyImageCache.items[item.ID]; ok && now.Before(entry.expires) {
+		if entry.access == nil {
+			entry.access = map[string]bool{}
+		}
+		entry.access[key] = allowed
+		embyImageCache.items[item.ID] = entry
+	}
+	embyImageCache.mu.Unlock()
+	return allowed
 }
 
 // embyImageCacheEnsureFresh 节流检查条目版本指纹，变化则整缓存失效。

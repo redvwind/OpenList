@@ -348,8 +348,8 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		// 访客启用时按访客身份做权限过滤；访客被禁用时退化为 tag 能力校验：
 		// 图片 URL 携带的 tag 是封面内容的哈希，只有拿到过条目数据的客户端
 		// 才知道正确 tag，校验通过才放行，避免把全库封面暴露给未登录用户。
-		guest, err := op.GetGuest()
-		if err == nil && !guest.Disabled {
+		guest := embyImageGuest()
+		if guest != nil && !guest.Disabled {
 			user = guest
 		} else {
 			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
@@ -394,7 +394,7 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 			if wantType != "" && item.MediaType != wantType {
 				continue
 			}
-			if !CanUserAccessItem(user, item) {
+			if !embyImageCanAccess(user, item) {
 				continue
 			}
 			return item
