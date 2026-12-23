@@ -85,7 +85,10 @@ type embyMediaSource struct {
 	RequiredHttpHeaders        map[string]string
 	DirectStreamUrl            string `json:",omitempty"`
 	AddApiKeyToDirectStreamUrl bool
-	DefaultAudioStreamIndex    int `json:",omitempty"`
+	// DefaultAudioStreamIndex 指向文件自带的默认音轨（无 default 标记时
+	// 为第一条音轨）。必须显式下发：缺失时部分客户端会按自身界面语言
+	// 偏好选轨（如强行选 chi 配音轨），而不是文件默认轨。
+	DefaultAudioStreamIndex *int `json:",omitempty"`
 	// DefaultSubtitleStreamIndex 指向歌词字幕轨：客户端歌词面板只认
 	// Type=="Subtitle" 且 Index 等于该值的流，缺失就不请求歌词
 	DefaultSubtitleStreamIndex *int   `json:",omitempty"`

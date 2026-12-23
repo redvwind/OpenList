@@ -38,6 +38,10 @@ func TestEmbyUserDtoHasPolicyAndConfiguration(t *testing.T) {
 	if dto.Configuration["PlayDefaultAudioTrack"] != true {
 		t.Fatalf("Configuration 缺少默认值: %+v", dto.Configuration)
 	}
+	// 不设音频语言偏好：默认音轨由文件 default 决定，不强行选 chi 等语言
+	if dto.Configuration["AudioLanguagePreference"] != "" {
+		t.Fatalf("AudioLanguagePreference = %v, want empty", dto.Configuration["AudioLanguagePreference"])
+	}
 	if dto.Id == "" || dto.ServerId == "" {
 		t.Fatal("Id / ServerId 不能为空")
 	}

@@ -10,8 +10,12 @@ import (
 //
 //	{"container":"mkv","size":123,"duration":5400,"bitrate":8000000,
 //	 "streams":[{"type":"Video","codec":"h264","width":1920,"height":1080,"bitrate":7000000},
+//	            {"type":"Audio","codec":"aac","channels":2,"language":"eng","is_default":true},
 //	            {"type":"Audio","codec":"aac","channels":2,"language":"chi"},
 //	            {"type":"Subtitle","codec":"subrip","language":"chi"}]}
+//
+// is_default 来自文件轨道的 disposition.default（ffprobe 探测时写入），
+// 是默认音轨的唯一依据：不按语言强行选轨（如 chi 配音轨）。
 type embyMediaInfo struct {
 	Container string                `json:"container"`
 	Size      int64                 `json:"size"`
@@ -28,6 +32,9 @@ type embyMediaInfoStream struct {
 	Bitrate  int    `json:"bitrate"`
 	Channels int    `json:"channels"`
 	Language string `json:"language"`
+	// IsDefault 为文件轨道的 disposition.default 标记；Default 为兼容别名。
+	IsDefault bool `json:"is_default"`
+	Default   bool `json:"default"`
 	// 画质扩展字段（可选）：部分探测/手工数据会写入 HDR / 色彩传输 / Dolby Vision 信息
 	HDR           string `json:"hdr"`
 	ColorTransfer string `json:"color_transfer"`
@@ -68,15 +75,39 @@ func normalizeEmbyStreamType(t string) string {
 	}
 }
 
-// toMediaStreams 把持久化轨道映射为 Emby MediaStream：Index 按顺序递增，
-// 视频/音频的第一条标记为默认轨道；字幕轨的默认标记由 applyDefaultSubtitleStream 统一选择。
+// toMediaStreams 把持久化轨道映射为 Emby MediaStream：Index 按顺序递增。
+// 视频/音频的默认轨道以文件自带的 default 标记（is_default）为准，
+// 同类型多条标记时取第一条标记的；无任何标记时回落到该类型第一条。
+// 不按语言强行选轨。字幕轨的默认标记由 applyDefaultSubtitleStream 统一选择
+// （默认中文策略不变），这里不标记字幕默认。
 func (m *embyMediaInfo) toMediaStreams() []embyMediaStream {
 	if m == nil || len(m.Streams) == 0 {
 		return nil
 	}
+	// 先定每种类型（字幕除外）的默认轨位置
+	defaultPos := make(map[string]int)
+	firstPos := make(map[string]int)
+	for i, s := range m.Streams {
+		key := strings.ToLower(normalizeEmbyStreamType(s.Type))
+		if key == "subtitle" {
+			continue
+		}
+		if _, ok := firstPos[key]; !ok {
+			firstPos[key] = i
+		}
+		if s.IsDefault || s.Default {
+			if _, ok := defaultPos[key]; !ok {
+				defaultPos[key] = i
+			}
+		}
+	}
+	for key, pos := range firstPos {
+		if _, ok := defaultPos[key]; !ok {
+			defaultPos[key] = pos
+		}
+	}
 	out := make([]embyMediaStream, 0, len(m.Streams))
-	seenType := make(map[string]bool)
-	for _, s := range m.Streams {
+	for i, s := range m.Streams {
 		typ := normalizeEmbyStreamType(s.Type)
 		st := embyMediaStream{
 			Type:     typ,
@@ -88,14 +119,45 @@ func (m *embyMediaInfo) toMediaStreams() []embyMediaStream {
 			Channels: s.Channels,
 			Language: s.Language,
 		}
-		key := strings.ToLower(typ)
-		if key != "subtitle" && !seenType[key] {
+		if pos, ok := defaultPos[strings.ToLower(typ)]; ok && pos == i {
 			st.IsDefault = true
-			seenType[key] = true
 		}
 		out = append(out, st)
 	}
 	return out
+}
+
+// applyDefaultAudioStream 设置 DefaultAudioStreamIndex 并同步 Audio 流的 IsDefault：
+// 以已标记 IsDefault 的音轨（即文件 default 轨）为准，无标记时取第一条音轨；
+// 无音轨时保持 nil。不按语言选轨。字幕默认由 applyDefaultSubtitleStream 处理，不受影响。
+func applyDefaultAudioStream(source *embyMediaSource) {
+	if source == nil {
+		return
+	}
+	chosen := -1
+	for i, st := range source.MediaStreams {
+		if !strings.EqualFold(st.Type, "Audio") {
+			continue
+		}
+		if chosen < 0 {
+			chosen = i
+		}
+		if st.IsDefault {
+			chosen = i
+			break
+		}
+	}
+	if chosen < 0 {
+		source.DefaultAudioStreamIndex = nil
+		return
+	}
+	for i := range source.MediaStreams {
+		if strings.EqualFold(source.MediaStreams[i].Type, "Audio") {
+			source.MediaStreams[i].IsDefault = i == chosen
+		}
+	}
+	idx := source.MediaStreams[chosen].Index
+	source.DefaultAudioStreamIndex = &idx
 }
 
 // applyEmbyMediaInfo 将 media_info 填充到 MediaSource 的 Size/Bitrate/
