@@ -278,6 +278,12 @@ func admin(g *gin.RouterGroup) {
 	mediaAdmin.POST("/appkey/delete", handles.DeleteMediaAppKey)
 	// STRM 批量生成
 	mediaAdmin.POST("/strm/generate", handles.GenerateMediaStrm)
+	// 字幕仓库（服务端托管外挂字幕；读写不接触只读网盘目录）
+	mediaAdmin.POST("/subtitle", handles.UploadMediaSubtitle)
+	mediaAdmin.POST("/subtitle/delete", handles.DeleteMediaSubtitle)
+	mediaAdmin.GET("/subtitle/list", handles.ListMediaSubtitles)
+	mediaAdmin.POST("/subtitle/state", handles.UpdateMediaSubtitleState)
+	mediaAdmin.GET("/subtitle/states", handles.ListMediaSubtitleStates)
 
 	// 转码管理
 	transcodeAdmin := g.Group("/transcode")
