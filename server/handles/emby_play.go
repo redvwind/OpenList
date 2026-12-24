@@ -271,12 +271,18 @@ func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, dis
 		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）
 	} else {
 		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
+		var resolution subtitleStateResolution
 		if discoverSubs {
-			if subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath); len(subs) > 0 {
-				appendExternalSubtitleStreams(&source, subs, id, embyRequestToken(c))
+			resolution = resolveExternalSubtitles(c.Request.Context(), target.RawPath)
+			if len(resolution.subs) > 0 {
+				appendExternalSubtitleStreams(&source, resolution.subs, id, embyRequestToken(c))
 			}
 		}
 		applyDefaultSubtitleStream(&source)
+		if discoverSubs {
+			// 状态由最终的 MediaStreams 判定（内嵌/外挂优先级与默认轨策略一致）。
+			persistSubtitleState(target, &source, resolution)
+		}
 	}
 	return source
 }
@@ -656,12 +662,27 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	subs := discoverExternalSubtitles(c.Request.Context(), target.RawPath)
-	if rel < 0 || rel >= len(subs) {
+	res := resolveExternalSubtitles(c.Request.Context(), target.RawPath)
+	if rel < 0 || rel >= len(res.subs) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
-	sub := subs[rel]
+	sub := res.subs[rel]
+	if sub.Warehouse {
+		// 仓库字幕同样只服务于用户有权访问的视频路径；正文不经过文件系统。
+		if !CanUserAccessPath(user, target.RawPath) {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		content, err := db.GetMediaSubtitleContent(target.RawPath, sub.Language, sub.Ext)
+		if err != nil || len(content) == 0 {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.Data(http.StatusOK, subtitleContentType(sub.Ext), content)
+		return
+	}
 	subPath := stdpath.Join(stdpath.Dir(target.RawPath), sub.FileName)
 	// 再校验一次路径权限，避免越权访问
 	if !CanUserAccessPath(user, subPath) {
