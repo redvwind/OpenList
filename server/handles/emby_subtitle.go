@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	inet "github.com/OpenListTeam/OpenList/v4/internal/net"
@@ -22,11 +23,16 @@ import (
 )
 
 // externalSubtitle 同一目录下与视频同名的外挂字幕文件。
+// Warehouse 标记来自服务端字幕仓库（只读存储/网盘上无法写同目录文件时）；
+// Content 字段仅在真正取流时回填，PlaybackInfo 路径只持有元数据。
 type externalSubtitle struct {
 	FileName     string
 	Ext          string // 小写扩展名：srt/ass/ssa/vtt/sub
 	Language     string // chi/cht/eng/jpn/kor/und
 	DisplayTitle string
+	Warehouse    bool
+	Source       string
+	Content      []byte
 }
 
 // 支持的外挂字幕扩展名
@@ -272,19 +278,169 @@ var probeExternalSubtitles = func(ctx context.Context, videoRawPath string) ([]e
 // discoverExternalSubtitles 探测外挂字幕并写入进程级缓存；失败时静默返回 nil。
 // 详情/播放路径调用此函数；列表路径通过 cachedExternalSubtitles 只读复用。
 func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
+	subs, _ := discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
+	return subs
+}
+
+// discoverExternalSubtitlesWithProbe 与 discoverExternalSubtitles 相同，并额外返回
+// 本次是否成功完成了目录探测。探测失败（权限不足、目录暂时不可用等）时 subs 为
+// nil 但 probed=false；调用方据此避免把"Failed"误记成"没有字幕"。
+func discoverExternalSubtitlesWithProbe(ctx context.Context, videoRawPath string) ([]externalSubtitle, bool) {
 	if videoRawPath == "" {
-		return nil
+		return nil, false
 	}
 	if subs, ok := processExternalSubtitleCache.get(videoRawPath); ok {
-		return subs
+		// 命中缓存（含负缓存）说明该目录此前已成功列举。
+		return subs, true
 	}
 	subs, err := probeExternalSubtitles(ctx, videoRawPath)
 	if err != nil {
 		// 列举失败不写入负缓存，便于后续请求重试
-		return nil
+		return nil, false
 	}
 	processExternalSubtitleCache.set(videoRawPath, subs)
+	return subs, true
+}
+
+// warehouseSubtitles 从字幕仓库读取某视频的外挂字幕元数据。
+// 仓库错误一律回退为空（播放不能因为仓库坏掉而失败）；正文不在列表路径读取。
+func warehouseSubtitles(videoPath string) []externalSubtitle {
+	if videoPath == "" {
+		return nil
+	}
+	rows, err := db.ListMediaSubtitleMetaByPath(videoPath)
+	if err != nil {
+		return nil
+	}
+	subs := make([]externalSubtitle, 0, len(rows))
+	for _, row := range rows {
+		subs = append(subs, externalSubtitle{
+			FileName:     row.FileName,
+			Ext:          strings.ToLower(strings.TrimPrefix(row.Ext, ".")),
+			Language:     row.Language,
+			DisplayTitle: subtitleDisplayTitle(row.Language, row.FileName),
+			Warehouse:    true,
+			Source:       row.Source,
+		})
+	}
 	return subs
+}
+
+// subtitleDedupKey 区分语言+扩展名槽位；语言按小写比较，与 parseSubtitleLanguage
+// 的产物（chi/cht/eng/jpn/kor/und）兼容。
+func subtitleDedupKey(sub externalSubtitle) string {
+	return strings.ToLower(strings.TrimSpace(sub.Ext)) + "\x00" + strings.ToLower(strings.TrimSpace(sub.Language))
+}
+
+// mergeExternalSubtitles 把仓库条目排在前面、目录外挂排在后面。仓库中已存在的
+// （语言, 扩展名）槽位不再重复追加同目录外挂；两边各自保持输入顺序。
+func mergeExternalSubtitles(warehouse, sidecar []externalSubtitle) []externalSubtitle {
+	out := make([]externalSubtitle, 0, len(warehouse)+len(sidecar))
+	seen := make(map[string]bool, len(warehouse))
+	for _, sub := range warehouse {
+		key := subtitleDedupKey(sub)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, sub)
+	}
+	for _, sub := range sidecar {
+		key := subtitleDedupKey(sub)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, sub)
+	}
+	return out
+}
+
+const subtitleStateRefreshInterval = 24 * time.Hour
+
+// subtitleStateResolution 记录一次字幕解析的来源与探测结果，供状态持久化判断。
+type subtitleStateResolution struct {
+	subs      []externalSubtitle
+	warehouse int
+	probed    bool
+}
+
+// resolveExternalSubtitles 合并仓库与目录外挂字幕，并保留探测是否成功的信息。
+func resolveExternalSubtitles(ctx context.Context, videoRawPath string) subtitleStateResolution {
+	wh := warehouseSubtitles(videoRawPath)
+	sidecar, probed := discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
+	return subtitleStateResolution{
+		subs:      mergeExternalSubtitles(wh, sidecar),
+		warehouse: len(wh),
+		probed:    probed,
+	}
+}
+
+// combinedExternalSubtitles 仓库优先、外挂兜底的完整列表；仅返回字幕，适合只关心
+// MediaStreams 构造的调用点。
+func combinedExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
+	return resolveExternalSubtitles(ctx, videoRawPath).subs
+}
+
+// computeSubtitleState 由媒体轨道与探测结果推断持久化状态：
+// 外挂优先（与默认轨选择策略一致）；否则有内嵌字幕则为 embedded；
+// media_info 已探测且明确没有字幕时为 none；其余情况为 unknown。
+func computeSubtitleState(streams []embyMediaStream, hasMediaInfo, hasExternal bool) string {
+	if hasExternal {
+		return "external"
+	}
+	for _, st := range streams {
+		if isSubtitleMediaStream(st) && !st.IsExternal {
+			return "embedded"
+		}
+	}
+	if hasMediaInfo {
+		return "none"
+	}
+	return "unknown"
+}
+
+// persistSubtitleState 在详情/播放路径写入探测状态（discoverSubs=true 才调用）。
+// 混合来源的条目以仓库为准（人工上传优先）；文件系统探测失败时不下"none"结论。
+func persistSubtitleState(target *embyPlayTarget, source *embyMediaSource, res subtitleStateResolution) {
+	if target == nil || target.RawPath == "" {
+		return
+	}
+	_, hasMediaInfo := parseEmbyMediaInfo(target.MediaInfo)
+	hasExternal := len(res.subs) > 0
+	// 目录探测失败、仓库也没有结果时保持原状态，不能把"没看到"写成"确无字幕"。
+	if !res.probed && !hasExternal {
+		return
+	}
+	state := computeSubtitleState(source.MediaStreams, hasMediaInfo, hasExternal)
+	var sourceName string
+	switch {
+	case hasExternal && res.warehouse > 0:
+		// 人工上传的仓库字幕优先；与外部文件混存时以仓库为知识来源。
+		sourceName = "warehouse"
+	case hasExternal:
+		sourceName = "sidecar"
+	case state == "embedded":
+		// 内嵌轨只可能来自 media_info。
+		sourceName = "media_info"
+	case state == "none" && res.probed:
+		// none 需要先确认过"没有外挂"，避免把目录列举失败当成确无字幕。
+		sourceName = "media_info"
+	case res.probed:
+		sourceName = "sidecar"
+	}
+	if existing, err := db.GetMediaSubtitleState(target.RawPath); err == nil {
+		if existing.State == state && time.Since(existing.CheckedAt) < subtitleStateRefreshInterval {
+			return
+		}
+	}
+	_ = db.UpsertMediaSubtitleState(&model.MediaSubtitleState{
+		PathHash:  model.SubtitlePathHash(target.RawPath),
+		VideoPath: target.RawPath,
+		State:     state,
+		Source:    sourceName,
+		CheckedAt: time.Now(),
+	})
 }
 
 // appendExternalSubtitleStreams 把外挂字幕作为 Subtitle 流追加到 MediaStreams 末尾。
