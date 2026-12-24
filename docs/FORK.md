@@ -56,6 +56,8 @@
 | `server/handles/emby_play.go` | 修改 | CDN 302 直达、多版本 MediaSources、文件夹型电影、外挂字幕、默认音轨、图片代理 |
 | `server/handles/emby_subtitle.go` | 新增 | 外挂字幕发现/匹配/输出、默认中文字幕、进程级缓存 |
 | `server/handles/emby_subtitle_test.go` | 新增 | 外挂字幕与缓存测试 |
+| `internal/model/media_subtitle.go`、`internal/db/media_subtitle.go` | 新增 | 服务端字幕仓库（按视频路径哈希存字幕正文）与字幕状态持久化（unknown/embedded/external/none + 来源 + checked_at）；只读分享挂载无法写同目录字幕时，仓库字幕作为外挂轨出现在 PlaybackInfo 并由服务端出流 |
+| `server/handles/media_subtitle_admin.go` | 新增 | 管理员字幕仓库接口：`POST /api/admin/media/subtitle`（上传/覆盖）、`/subtitle/delete`、`GET /subtitle/list`、`POST /subtitle/state`、`GET /subtitle/states` |
 | `server/handles/emby_tags.go` | 新增 | 自动标签推导（地区、原语言、音轨、字幕、年代、画质、原声、手动标签） |
 | `server/handles/emby_user_test.go` | 修改 | 安全设置、认证 scheme、用户 DTO 测试 |
 | `server/handles/emby_versions.go` | 新增 | 电影多版本分组、可播容器优先与画质排序、版本标签 |
