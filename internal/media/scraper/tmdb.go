@@ -884,11 +884,16 @@ type TitleCandidate struct {
 }
 
 // tvHintRe 检测文件名是否带电视剧特征（SxxExx、季、集、Episode）
-// 命中则只走 /search/tv 端点，否则只走 /search/movie，节约一半请求量
+// VideoType 为空或无法识别时，命中则走 /search/tv 端点，否则走 /search/movie，节约一半请求量
 var tvHintRe = regexp.MustCompile(`(?i)(s\d{1,2}e\d{1,3}|season\s*\d+|episode\s*\d+|第\s*\d+\s*季|第\s*\d+\s*集)`)
 
-// pickEndpoint 根据原始文件名启发式判断走 movie 还是 tv
-func pickEndpoint(rawFileName string) string {
+// pickEndpoint 决定搜索端点（movie 或 tv）：
+// 优先使用条目的 VideoType（movie/tv，大小写与首尾空白不敏感）；
+// VideoType 为空或无法识别时回退到文件名启发式（SxxExx/季/集 -> tv）。
+func pickEndpoint(rawFileName, videoType string) string {
+	if mediaType := strings.ToLower(strings.TrimSpace(videoType)); mediaType == "movie" || mediaType == "tv" {
+		return mediaType
+	}
 	if tvHintRe.MatchString(rawFileName) {
 		return "tv"
 	}
@@ -1343,15 +1348,16 @@ func extractCandidates(parsed parsedVideoTitle, bracketChinese []string) []Title
 //     - 其它 → 丢弃
 //  4. 全部尝试完仍无强命中 → 返回最佳兜底；都没有则报错
 //
-// 端点选择：根据原始文件名启发式（含 SxxExx/季/集 -> tv，否则 movie），不再 movie/tv 互打
-func (s *TMDBScraper) searchWithFallback(parsed parsedVideoTitle, rawFileName string, bracketChinese []string) (*tmdbSearchResult, error) {
+// 端点选择：优先使用条目 VideoType（movie/tv），未知时按文件名启发式
+// （含 SxxExx/季/集 -> tv，否则 movie），不再 movie/tv 互打。
+func (s *TMDBScraper) searchWithFallback(parsed parsedVideoTitle, rawFileName string, videoType string, bracketChinese []string) (*tmdbSearchResult, error) {
 	candidates := extractCandidates(parsed, bracketChinese)
 	// 按 Confidence 倒序，置信度高的先尝试
 	sort.SliceStable(candidates, func(i, j int) bool {
 		return candidates[i].Confidence > candidates[j].Confidence
 	})
 
-	endpoint := pickEndpoint(rawFileName)
+	endpoint := pickEndpoint(rawFileName, videoType)
 
 	// Debug 输出所有待尝试的候选
 	log.Debugf("[TMDB] 候选生成 endpoint=%s year=%q candidates(%d):", endpoint, parsed.Year, len(candidates))
@@ -1586,7 +1592,7 @@ func (s *TMDBScraper) ScrapeVideo(item *model.MediaItem) error {
 		item.FileName, parsed.ChineseTitle, parsed.EnglishTitle, parsed.Year, parsed.ExtraChineseTitles, bracketChinese, s.BaseURL)
 
 	// 搜索策略：中文标题优先，英文标题兜底，都搜不到才失败
-	searchResult, err := s.searchWithFallback(parsed, item.FileName, bracketChinese)
+	searchResult, err := s.searchWithFallback(parsed, item.FileName, item.VideoType, bracketChinese)
 	if err != nil {
 		log.Debugf("[TMDB] ❌ 刮削失败 file=%q err=%v", item.FileName, err)
 		return err
@@ -1594,9 +1600,12 @@ func (s *TMDBScraper) ScrapeVideo(item *model.MediaItem) error {
 
 	// 取第一个结果
 	first := searchResult.Results[0]
-	mediaType := first.MediaType
-	if mediaType == "" {
-		mediaType = "movie"
+	// /search/movie 与 /search/tv 的结果通常不带 media_type；
+	// 这里回退到搜索阶段选择的端点（优先条目 VideoType，其次文件名启发式），
+	// 确保剧集命中时按 /tv/{id} 拉取详情。
+	mediaType := strings.ToLower(strings.TrimSpace(first.MediaType))
+	if mediaType != "movie" && mediaType != "tv" {
+		mediaType = pickEndpoint(item.FileName, item.VideoType)
 	}
 
 	// 获取详情（语言跟随「首选刮削语言」设置）
