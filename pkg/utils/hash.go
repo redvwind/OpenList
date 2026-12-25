@@ -90,6 +90,13 @@ var (
 
 	// SHA256 indicates SHA-256 support
 	SHA256 = RegisterHash("sha256", "SHA-256", 64, sha256.New)
+
+	// QuarkContentHash is a probe-only hash type carrying the unverified
+	// content_hash value from Quark Open file listings. It is NOT a verified
+	// SHA1 (upstream stopped treating it as one) and must never be used for
+	// rapid-upload hash reuse; it exists so the value can be exposed in
+	// listings and compared against known real SHA1 values.
+	QuarkContentHash = RegisterHash("quark_content_hash", "Quark-Content-Hash", 40, sha1.New)
 )
 
 // HashData get hash of one hashType
