@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 )
 
 type Resp struct {
@@ -50,7 +51,7 @@ type File struct {
 }
 
 func fileToObj(f File) *model.ObjThumb {
-	return &model.ObjThumb{
+	obj := &model.ObjThumb{
 		Object: model.Object{
 			ID:       f.Fid,
 			Name:     f.FileName,
@@ -61,6 +62,12 @@ func fileToObj(f File) *model.ObjThumb {
 		},
 		Thumbnail: model.Thumbnail{Thumbnail: f.ThumbnailURL},
 	}
+	if f.ContentHash != "" {
+		// Probe only: expose under its own hash type, never utils.SHA1,
+		// so seed rapid-upload can never reuse this unverified value.
+		obj.HashInfo = utils.NewHashInfo(utils.QuarkContentHash, f.ContentHash)
+	}
+	return obj
 }
 
 type QueryCursor struct {

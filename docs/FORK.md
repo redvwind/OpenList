@@ -38,6 +38,7 @@
 | `drivers/115_open/rapid_save.go` | 新增 | 115 Open 基于 SHA1 的秒传初始化与 SignCheck |
 | `drivers/quark_uc/share_save.go` | 新增 | 夸克/UC 分享原生转存与任务轮询 |
 | `drivers/quark_uc/share_save_test.go` | 新增 | 夸克转存轮询与空目标校验测试 |
+| `drivers/quark_open/types.go`、`drivers/quark_open/util.go`、`drivers/quark_open/types_test.go`、`pkg/utils/hash.go` | 修改/新增 | 夸克 Open `content_hash` 探针：以独立哈希类型 `quark_content_hash` 在列表透出供比对，绝不作 SHA1 秒传复用；刷新令牌日志脱敏（不再明文记录新旧 token） |
 | `internal/bootstrap/data/setting.go` | 修改 | 新增图片代理、Emby 安全、lazy receive 与 115 ops 挂载设置项 |
 | `internal/conf/const.go` | 修改 | 新增设置项常量 |
 | `internal/db/media.go` | 修改 | 重扫保留 media_info / 语言地区 / 手动标签与逐集 media_info |
