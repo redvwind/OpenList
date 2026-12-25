@@ -467,6 +467,14 @@ const (
 	// desperateThreshold 「降级重试」阶段的阈值：当主流程完全无任何 score>=0.30 的命中时，
 	// 采用更宽的阈值（0.20）接受 score 在 [0.20, 0.30) 之间的结果作为最后的兜底。
 	desperateThreshold float32 = 0.20
+	// titleSimilarityFloor 标题相似度地板：低于该值的命中一律拒绝，
+	// 不管年份/评分多高（同年高分无关片曾靠 year+vote 两项就越过兜底阈值，
+	// 把成人/无关标题刮进媒体库）。在 pickBestHit 中统一强制，
+	// 所有阶段（含 L4 绝望式兜底）都不能绕过。
+	titleSimilarityFloor float32 = 0.30
+	// maxHitsToScore 每次搜索最多参与评分的命中数：TMDB 首条不一定最对，
+	// 在前 N 条里挑分数最高者，避免首条弱命中挡住后面真正的匹配。
+	maxHitsToScore = 10
 )
 
 // TMDBScraper TMDB视频刮削器
@@ -509,19 +517,7 @@ func NewTMDBScraper(apiKey string, baseURL string) *TMDBScraper {
 
 // tmdbSearchResult TMDB搜索结果
 type tmdbSearchResult struct {
-	Results []struct {
-		ID           int     `json:"id"`
-		Title        string  `json:"title"`
-		Name         string  `json:"name"` // 电视剧用name
-		Overview     string  `json:"overview"`
-		PosterPath   string  `json:"poster_path"`
-		BackdropPath string  `json:"backdrop_path"`
-		ReleaseDate  string  `json:"release_date"`
-		FirstAirDate string  `json:"first_air_date"` // 电视剧
-		VoteAverage  float32 `json:"vote_average"`
-		MediaType    string  `json:"media_type"`
-		GenreIDs     []int   `json:"genre_ids"`
-	} `json:"results"`
+	Results []tmdbHit `json:"results"`
 }
 
 // tmdbMovieDetail TMDB电影/剧集详情
@@ -794,7 +790,9 @@ func (s *TMDBScraper) doTMDBSearch(endpoint, query, year, language string) (*tmd
 	params := url.Values{}
 	params.Set("api_key", s.APIKey)
 	params.Set("query", query)
-	params.Set("include_adult", "true")
+	// 成人结果绝不进媒体库：此前 include_adult=true 时，同年成人片曾靠
+	// 年份+评分越过兜底阈值被误刮到正常条目上。
+	params.Set("include_adult", "false")
 	params.Set("page", "1")
 	if language != "" {
 		params.Set("language", language)
@@ -966,10 +964,20 @@ func isAllDigits(s string) bool {
 // titleSimilarity 简易标题相似度（0-1）
 // 规则：
 //   - 完全相等 -> 1.0
-//   - 一个字符串包含另一个 -> 0.85
 //   - 归一化（去空格、大小写）后相等 -> 0.95
-//   - 归一化后一个包含另一个 -> 0.7
-//   - 否则用「公共字符占比」粗算（避免引入完整编辑距离的开销）
+//   - 一个字符串包含另一个 -> 0.85
+//   - 去空白标点后相等 -> 0.92
+//   - 去空白标点后一个包含另一个 -> 0.7
+//   - 否则用归一化字符串的 rune bigram Dice 系数
+//
+// 包含关系有短串护栏：较短一侧不足 3 个 rune 且不含汉字时不算包含
+// （"It" 包含于 "Titanic"、"Up" 包含于大量标题，都是假阳性；
+// 但「三体」这类 2 字中文标题确实常是长标题的前缀，放行）。
+//
+// 兜底曾用「公共字符占比」并封顶 0.5：对英文标题几乎恒为 0.5
+// （无关标题也共享大部分字母），使相似度地板形同虚设；
+// bigram Dice 对无关标题保持低分，对近似标题（错别字、
+// 中文/阿拉伯数字差异如「钢铁侠三」vs「钢铁侠3」）保持高分。
 func titleSimilarity(a, b string) float32 {
 	if a == "" || b == "" {
 		return 0
@@ -982,7 +990,7 @@ func titleSimilarity(a, b string) float32 {
 	if la == lb {
 		return 0.95
 	}
-	if strings.Contains(la, lb) || strings.Contains(lb, la) {
+	if containmentCredible(la, lb) && (strings.Contains(la, lb) || strings.Contains(lb, la)) {
 		return 0.85
 	}
 	// 进一步归一化：去掉所有空白与标点，再比一次包含关系
@@ -991,29 +999,43 @@ func titleSimilarity(a, b string) float32 {
 	if normA == normB && normA != "" {
 		return 0.92
 	}
-	if normA != "" && normB != "" && (strings.Contains(normA, normB) || strings.Contains(normB, normA)) {
+	if normA != "" && normB != "" && containmentCredible(normA, normB) &&
+		(strings.Contains(normA, normB) || strings.Contains(normB, normA)) {
 		return 0.7
 	}
-	// 兜底：公共字符比例（仅取较短字符串里的字符在较长字符串中出现的比例）
-	short, long := normA, normB
-	if len(long) < len(short) {
-		short, long = long, short
+	return bigramDice(normA, normB)
+}
+
+// containmentCredible 判断「包含」是否可信：较短一侧至少 3 个 rune，
+// 或含汉字（2 字中文标题信息量足够）。不满足时包含关系多半是巧合。
+func containmentCredible(a, b string) bool {
+	short := a
+	if utf8.RuneCountInString(b) < utf8.RuneCountInString(a) {
+		short = b
 	}
-	if short == "" {
+	return utf8.RuneCountInString(short) >= 3 || chineseRegexp.MatchString(short)
+}
+
+// bigramDice 计算两个字符串的 rune bigram Dice 系数（0-1，重复 bigram 按重数计）。
+// 任一侧不足 2 个 rune 时返回 0（相等/包含已在 titleSimilarity 前置处理）。
+func bigramDice(a, b string) float32 {
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) < 2 || len(rb) < 2 {
 		return 0
 	}
-	hit := 0
-	for _, r := range short {
-		if strings.ContainsRune(long, r) {
-			hit++
+	counts := make(map[[2]rune]int, len(ra)-1)
+	for i := 0; i+1 < len(ra); i++ {
+		counts[[2]rune{ra[i], ra[i+1]}]++
+	}
+	shared := 0
+	for i := 0; i+1 < len(rb); i++ {
+		k := [2]rune{rb[i], rb[i+1]}
+		if counts[k] > 0 {
+			counts[k]--
+			shared++
 		}
 	}
-	ratio := float32(hit) / float32(utf8.RuneCountInString(short))
-	// 公共字符比例最高只贡献 0.5，避免冷门误判
-	if ratio > 0.5 {
-		ratio = 0.5
-	}
-	return ratio
+	return float32(2*shared) / float32(len(ra)-1+len(rb)-1)
 }
 
 // normalizeForCompare 归一化字符串以做相似度比较：
@@ -1033,28 +1055,85 @@ func normalizeForCompare(s string) string {
 	return strings.ToLower(b.String())
 }
 
-// tmdbHit 从 tmdbSearchResult.Results 提取出来的单个命中项（仅用于内部传递）
-type tmdbHit = struct {
-	ID           int     `json:"id"`
-	Title        string  `json:"title"`
-	Name         string  `json:"name"`
-	Overview     string  `json:"overview"`
-	PosterPath   string  `json:"poster_path"`
-	BackdropPath string  `json:"backdrop_path"`
-	ReleaseDate  string  `json:"release_date"`
-	FirstAirDate string  `json:"first_air_date"`
-	VoteAverage  float32 `json:"vote_average"`
-	MediaType    string  `json:"media_type"`
-	GenreIDs     []int   `json:"genre_ids"`
+// tmdbHit TMDB 搜索结果中的单个命中项。
+// OriginalTitle/OriginalName 是原语言标题：查询词是英文而本地化标题是中文
+// （或反之）时，真正能对上的是 original_* 别名，评分时一并参与相似度计算。
+type tmdbHit struct {
+	ID            int     `json:"id"`
+	Title         string  `json:"title"`
+	Name          string  `json:"name"` // 电视剧用 name
+	OriginalTitle string  `json:"original_title"`
+	OriginalName  string  `json:"original_name"` // 电视剧用 original_name
+	Overview      string  `json:"overview"`
+	PosterPath    string  `json:"poster_path"`
+	BackdropPath  string  `json:"backdrop_path"`
+	ReleaseDate   string  `json:"release_date"`
+	FirstAirDate  string  `json:"first_air_date"` // 电视剧
+	VoteAverage   float32 `json:"vote_average"`
+	MediaType     string  `json:"media_type"`
+	GenreIDs      []int   `json:"genre_ids"`
+}
+
+// bestTitleSimilarity 查询词与命中各标题字段（本地化 + 原语言别名）的最大相似度。
+func bestTitleSimilarity(query string, hit tmdbHit) float32 {
+	best := float32(0)
+	for _, t := range []string{hit.Title, hit.Name, hit.OriginalTitle, hit.OriginalName} {
+		if t == "" {
+			continue
+		}
+		if sim := titleSimilarity(query, t); sim > best {
+			best = sim
+		}
+	}
+	return best
+}
+
+// pickBestHit 在前 maxHitsToScore 条命中里挑最可信的一条：
+//   - 跳过 media_type 非 movie/tv 的命中（multi 端点会返回 person 等）；
+//     media_type 为空视为可接受（movie/tv 端点不带该字段，由 doTMDBSearch 补齐）
+//   - 跳过标题相似度低于 titleSimilarityFloor 的命中（年份/评分再高也不接受）
+//   - 其余按 scoreMatch 取最高分，同分保留 TMDB 排名靠前者
+//
+// ok=false 表示没有一条命中合格，调用方应把这次搜索视为无命中。
+func pickBestHit(query, year string, hits []tmdbHit) (idx int, score, sim float32, ok bool) {
+	n := len(hits)
+	if n > maxHitsToScore {
+		n = maxHitsToScore
+	}
+	idx = -1
+	for i := 0; i < n; i++ {
+		hit := hits[i]
+		if mt := strings.ToLower(strings.TrimSpace(hit.MediaType)); mt != "" && mt != "movie" && mt != "tv" {
+			continue
+		}
+		s := bestTitleSimilarity(query, hit)
+		if s < titleSimilarityFloor {
+			continue
+		}
+		sc := scoreMatch(query, year, hit)
+		if !ok || sc > score {
+			idx, score, sim, ok = i, sc, s, true
+		}
+	}
+	return idx, score, sim, ok
+}
+
+// promoteHit 把 hits[idx] 移到首位（其余顺序不变），
+// 使调用方取 Results[0] 时拿到的正是 pickBestHit 选中的命中。
+func promoteHit(hits []tmdbHit, idx int) {
+	if idx <= 0 || idx >= len(hits) {
+		return
+	}
+	chosen := hits[idx]
+	copy(hits[1:idx+1], hits[:idx])
+	hits[0] = chosen
 }
 
 // scoreMatch 给一个 TMDB 搜索结果打分，作为「这个 hit 是否可信」的依据。
 // score = 0.5*titleSim + 0.3*yearScore + 0.2*voteScore  (范围 0-1)
+// titleSim 取本地化标题与原语言别名中的最大相似度（见 bestTitleSimilarity）。
+// 注意：本函数不做相似度地板拦截，地板在 pickBestHit 中统一强制。
 func scoreMatch(query string, year string, hit tmdbHit) float32 {
-	hitTitle := hit.Title
-	if hitTitle == "" {
-		hitTitle = hit.Name
-	}
 	hitYear := ""
 	if len(hit.ReleaseDate) >= 4 {
 		hitYear = hit.ReleaseDate[:4]
@@ -1062,7 +1141,7 @@ func scoreMatch(query string, year string, hit tmdbHit) float32 {
 		hitYear = hit.FirstAirDate[:4]
 	}
 
-	titleSim := titleSimilarity(query, hitTitle)
+	titleSim := bestTitleSimilarity(query, hit)
 
 	var yearScore float32
 	if year == "" {
@@ -1342,7 +1421,9 @@ func extractCandidates(parsed parsedVideoTitle, bracketChinese []string) []Title
 // 流程：
 //  1. 把候选按 Confidence 排序（中文高 > 中文低 > 英文 > 退化）
 //  2. 对每个候选，最多发 2 次请求：带年份精搜 + 不带年份模糊搜
-//  3. 命中即用 scoreMatch 评分：
+//  3. 每次搜索在前 maxHitsToScore 条命中里用 pickBestHit 挑最可信一条
+//     （标题相似度低于 titleSimilarityFloor 的一律拒绝，年份/评分再高也不算），
+//     再按 scoreMatch 分数分档：
 //     - score >= matchConfidenceThreshold (0.60) → 立即返回
 //     - score >= fallbackThreshold (0.30) → 暂存为「最佳兜底」继续尝试
 //     - 其它 → 丢弃
@@ -1397,8 +1478,16 @@ func (s *TMDBScraper) searchWithFallback(parsed parsedVideoTitle, rawFileName st
 			log.Debugf("[TMDB] try [%s] q=%q year=%q lang=%q -> 0 hits", source, q, year, lang)
 			return nil, 0, false
 		}
+		// 在前 maxHitsToScore 条里挑最可信命中（相似度地板 + 最高分），
+		// 并移到首位，保证 ScrapeVideo 取 Results[0] 时拿到选中的那条。
+		idx, score, sim, ok := pickBestHit(q, year, result.Results)
+		if !ok {
+			log.Debugf("[TMDB] try [%s] q=%q year=%q lang=%q -> %d hits 全部不合格（标题相似度 < %.2f 或非 movie/tv）",
+				source, q, year, lang, len(result.Results), titleSimilarityFloor)
+			return nil, 0, false
+		}
+		promoteHit(result.Results, idx)
 		first := result.Results[0]
-		score := scoreMatch(q, year, first)
 		hitTitle := first.Title
 		if hitTitle == "" {
 			hitTitle = first.Name
@@ -1409,8 +1498,8 @@ func (s *TMDBScraper) searchWithFallback(parsed parsedVideoTitle, rawFileName st
 		} else if len(first.FirstAirDate) >= 4 {
 			hitYear = first.FirstAirDate[:4]
 		}
-		log.Debugf("[TMDB] try [%s] q=%q year=%q lang=%q -> hit{id=%d, title=%q, year=%s, vote=%.1f} score=%.2f",
-			source, q, year, lang, first.ID, hitTitle, hitYear, first.VoteAverage, score)
+		log.Debugf("[TMDB] try [%s] q=%q year=%q lang=%q -> hit{rank=%d, id=%d, title=%q, year=%s, vote=%.1f} sim=%.2f score=%.2f",
+			source, q, year, lang, idx+1, first.ID, hitTitle, hitYear, first.VoteAverage, sim, score)
 		return result, score, true
 	}
 
@@ -1513,6 +1602,8 @@ func (s *TMDBScraper) searchWithFallback(parsed parsedVideoTitle, rawFileName st
 	// L4: 「绝望式」阈值——陈障足以阁，重跳主候选但阈值降到 0.20
 	// 说明：部分冷门片 vote_average=0、不同语言别名不及时补录，会被 0.30 阈值误杀，
 	// 这里使用更宽的 0.20 阈值接纳（阅读者可手动修正错误结果，总比空手好）。
+	// 注意：标题相似度地板 titleSimilarityFloor 在这一阶段同样生效（pickBestHit
+	// 统一强制），绝望式兜底也不能接受标题完全对不上的命中。
 	log.Debugf("[TMDB] L4 启用绝望式阈值 %.2f 重试主候选", desperateThreshold)
 	for i, c := range candidates {
 		if i >= 3 {
