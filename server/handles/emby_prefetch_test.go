@@ -1,0 +1,50 @@
+package handles
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+)
+
+func TestEmbyPrefetchDedupesSamePathAndUA(t *testing.T) {
+	var calls atomic.Int32
+	old := embyPrefetchLink
+	embyPrefetchLink = func(ctx context.Context, path string, args model.LinkArgs) error {
+		if path != "/115/MuseMedia/Movies/Prefetch Test (2026)/movie.mkv" {
+			return nil // 其他测试的 PlaybackInfo 预取不计入
+		}
+		calls.Add(1)
+		if args.Header.Get("User-Agent") != "Moonfin/Test" {
+			t.Errorf("prefetch UA = %q, want request UA (link cache is UA-keyed)", args.Header.Get("User-Agent"))
+		}
+		if !args.Redirect {
+			t.Errorf("prefetch should request redirect link like embyStream")
+		}
+		return nil
+	}
+	defer func() { embyPrefetchLink = old }()
+
+	header := http.Header{"User-Agent": []string{"Moonfin/Test"}}
+	path := "/115/MuseMedia/Movies/Prefetch Test (2026)/movie.mkv"
+	embyPrefetchSeen.Delete(path + "\x00Moonfin/Test")
+	// 详情 + PlaybackInfo 连发：只应真正取链一次
+	embyPrefetchLinkAsync(path, "192.0.2.1", header)
+	embyPrefetchLinkAsync(path, "192.0.2.1", header)
+	embyPrefetchLinkAsync(path, "192.0.2.1", header)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && calls.Load() == 0 {
+		// 队列满时预取会被丢弃并释放去重位，稍后重试即可
+		embyPrefetchLinkAsync(path, "192.0.2.1", header)
+		time.Sleep(50 * time.Millisecond)
+	}
+	// 给潜在的重复 goroutine 留出暴露时间
+	time.Sleep(200 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("prefetch link calls = %d, want 1", got)
+	}
+}

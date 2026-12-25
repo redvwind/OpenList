@@ -135,6 +135,8 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	}
 	requestedSourceID := embyRequestedMediaSourceID(c)
 	sources := buildEmbySourcesForID(c, lib, id, target, requestedSourceID, true)
+	// 后台预取默认版本直链，点播放时直接命中驱动缓存
+	embyPrefetchDefaultLink(c, lib, id, target, requestedSourceID)
 	if len(sources) == 0 {
 		embyNotFound(c)
 		return
