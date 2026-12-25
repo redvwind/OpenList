@@ -1914,7 +1914,10 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 	// 只看 item.MediaSources 是否非空来决定是否显示播放按钮，
 	// 不带的话详情页没有播放入口（PlaybackInfo 本身是正常的）。
 	if target, ok := lib.playTarget(id); ok {
-		sources := buildEmbySourcesForID(c, lib, id, target, embyRequestedMediaSourceID(c), false)
+		requestedSourceID := embyRequestedMediaSourceID(c)
+		sources := buildEmbySourcesForID(c, lib, id, target, requestedSourceID, false)
+		// 打开详情即后台预取默认版本直链（点进去通常会播放）
+		embyPrefetchDefaultLink(c, lib, id, target, requestedSourceID)
 		item.MediaSources = sources
 		item.MediaSourceCount = len(sources)
 	}
