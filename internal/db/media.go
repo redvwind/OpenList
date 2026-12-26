@@ -367,6 +367,44 @@ func preserveEpisodeMediaInfo(newRaw, oldRaw string) string {
 	return string(b)
 }
 
+// ListMediaBackfillCandidates 仅取筛选 TMDB 条目所需的列。
+func ListMediaBackfillCandidates(mediaType model.MediaType) ([]model.MediaItem, error) {
+	var rows []model.MediaItem
+	err := db.Select("id", "external_id").Where("media_type = ?", mediaType).
+		Where("COALESCE(original_language, '') = '' OR COALESCE(origin_countries, '') = '' OR COALESCE(spoken_languages, '') = '' OR COALESCE(backdrop, '') = ''").Order("id asc").Find(&rows).Error
+	return rows, err
+}
+
+// MergeMediaBackfill 仅补请求前后均为空的字段，避免覆盖编辑或复活已删除条目。
+func MergeMediaBackfill(before, candidate *model.MediaItem) error {
+	current, err := GetMediaItemByID(before.ID)
+	if err == gorm.ErrRecordNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.ExternalID != before.ExternalID || current.VideoType != before.VideoType || current.MediaType != before.MediaType {
+		return nil
+	}
+	changes := map[string]any{}
+	tx := db.Model(current).Where("external_id = ? AND updated_at = ?", current.ExternalID, current.UpdatedAt)
+	fill := func(column, old, now, value string) {
+		if old == "" && now == "" && value != "" {
+			changes[column] = value
+			tx = tx.Where("COALESCE(" + column + ", '') = ''")
+		}
+	}
+	fill("original_language", before.OriginalLanguage, current.OriginalLanguage, candidate.OriginalLanguage)
+	fill("origin_countries", before.OriginCountries, current.OriginCountries, candidate.OriginCountries)
+	fill("spoken_languages", before.SpokenLanguages, current.SpokenLanguages, candidate.SpokenLanguages)
+	fill("backdrop", before.Backdrop, current.Backdrop, candidate.Backdrop)
+	if len(changes) == 0 {
+		return nil
+	}
+	return tx.Updates(changes).Error
+}
+
 // UpdateMediaItem 更新媒体条目
 // 使用 Unscoped 确保即使存在软删除标记也能正确更新（避免命中唯一索引但行不可见的诡异情况）。
 func UpdateMediaItem(item *model.MediaItem) error {

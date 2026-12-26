@@ -26,6 +26,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
+	"gorm.io/gorm"
 )
 
 // scrapeConcurrency 刮削并发度（默认 5）
@@ -892,10 +893,10 @@ func StartMediaScrape(c *gin.Context) {
 // BackfillMediaMetadataReq 元数据回填请求
 type BackfillMediaMetadataReq struct {
 	MediaType model.MediaType `json:"media_type"`
-	ItemID    uint            `json:"item_id"` // 0 表示回填全部缺少语言/地区字段的视频条目
+	ItemID    uint            `json:"item_id"` // 0 表示回填全部缺少语言/地区/背景图字段的视频条目
 }
 
-// BackfillMediaMetadata 按 ExternalID 中的 TMDB ID 回填语言/地区/语言列表，
+// BackfillMediaMetadata 按 ExternalID 中的 TMDB ID 回填语言/地区/语言列表/背景图，
 // 不访问存储，只请求 TMDB 详情接口。
 func BackfillMediaMetadata(c *gin.Context) {
 	var req BackfillMediaMetadataReq
@@ -915,7 +916,7 @@ func BackfillMediaMetadata(c *gin.Context) {
 	}
 	tmdbAPIURL := setting.GetStr(conf.MediaTMDBAPIURL, "https://api.themoviedb.org")
 
-	var items []model.MediaItem
+	var ids []uint
 	if req.ItemID > 0 {
 		item, err := db.GetMediaItemByID(req.ItemID)
 		if err != nil {
@@ -926,9 +927,9 @@ func BackfillMediaMetadata(c *gin.Context) {
 			common.ErrorStrResp(c, "该条目没有 tmdb:xxx 形式的 ExternalID", 400)
 			return
 		}
-		items = append(items, *item)
+		ids = append(ids, item.ID)
 	} else {
-		all, err := db.ListAllMediaItems(req.MediaType)
+		all, err := db.ListMediaBackfillCandidates(req.MediaType)
 		if err != nil {
 			common.ErrorResp(c, err, 500)
 			return
@@ -938,27 +939,31 @@ func BackfillMediaMetadata(c *gin.Context) {
 			if _, ok := scraper.ParseTMDBExternalID(it.ExternalID); !ok {
 				continue
 			}
-			if it.OriginalLanguage != "" && it.OriginCountries != "" && it.SpokenLanguages != "" {
-				continue
-			}
-			items = append(items, it)
+			ids = append(ids, it.ID)
 		}
 	}
 
 	go func() {
 		s := scraper.NewTMDBScraper(tmdbKey, tmdbAPIURL)
-		for i := range items {
-			item := &items[i]
-			if err := s.ScrapeVideoByTMDBID(item); err != nil {
-				log.Warnf("元数据回填失败 [id=%d, %s]: %v", item.ID, item.ExternalID, err)
-				continue
-			}
-			if err := db.UpdateMediaItem(item); err != nil {
-				log.Warnf("元数据回填保存失败 [id=%d]: %v", item.ID, err)
+		for _, id := range ids {
+			if err := backfillMediaItem(s, id); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				log.Warnf("元数据回填失败 [id=%d]: %v", id, err)
 			}
 		}
 	}()
-	common.SuccessResp(c, gin.H{"queued": len(items)})
+	common.SuccessResp(c, gin.H{"queued": len(ids)})
+}
+
+func backfillMediaItem(s *scraper.TMDBScraper, id uint) error {
+	before, err := db.GetMediaItemByID(id)
+	if err != nil {
+		return err
+	}
+	candidate := *before
+	if err := s.ScrapeVideoByTMDBID(&candidate); err != nil {
+		return err
+	}
+	return db.MergeMediaBackfill(before, &candidate)
 }
 
 func prepareMediaScrapeCandidate(original model.MediaItem, overwriteCover bool) (*model.MediaItem, bool) {
