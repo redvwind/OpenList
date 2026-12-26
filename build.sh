@@ -291,7 +291,9 @@ BuildRelease() {
   
   # Build LoongArch with glibc (both old world abi1.0 and new world abi2.0)
   # Separate from musl builds to avoid cache conflicts
-  BuildLoongGLIBC ./build/$appName-linux-loong64-abi1.0 abi1.0
+  # Fork: skip loong64 ABI1.0 (old-world). Its patched Go (1.26.4) is older than go.mod (1.26.10),
+  # so the release build fails; ABI2.0 below still ships. Re-enable when a newer patched Go exists.
+  # BuildLoongGLIBC ./build/$appName-linux-loong64-abi1.0 abi1.0
   BuildLoongGLIBC ./build/$appName-linux-loong64 abi2.0
 }
 
