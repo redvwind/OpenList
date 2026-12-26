@@ -65,8 +65,8 @@ func InitConfig() {
 			log.Fatalf("failed to create config file: %+v", err)
 		}
 		conf.Conf = conf.DefaultConfig(dataDir)
-		LastLaunchedVersion = conf.Version
-		conf.Conf.LastLaunchedVersion = conf.Version
+		LastLaunchedVersion = migrationVersion()
+		conf.Conf.LastLaunchedVersion = LastLaunchedVersion
 		if !utils.WriteJsonToFile(configPath, conf.Conf) {
 			log.Fatalf("failed to create default config file")
 		}
@@ -82,7 +82,7 @@ func InitConfig() {
 		}
 		LastLaunchedVersion = conf.Conf.LastLaunchedVersion
 		if strings.HasPrefix(conf.Version, "v") || LastLaunchedVersion == "" {
-			conf.Conf.LastLaunchedVersion = conf.Version
+			conf.Conf.LastLaunchedVersion = migrationVersion()
 		}
 		// update config.json struct
 		confBody, err := utils.Json.MarshalIndent(conf.Conf, "", "  ")

@@ -39,6 +39,15 @@ func compareVersion(majorA, minorA, patchNumA, majorB, minorB, patchNumB int) bo
 	return true
 }
 
+// The fork's v0.x releases share the upstream migration baseline. Advance this
+// when syncing upstream patches so a fork upgrade won't replay v3/v4 patches.
+func migrationVersion() string {
+	if strings.HasPrefix(conf.Version, "v0.") {
+		return "v4.2.10"
+	}
+	return conf.Version
+}
+
 func InitUpgradePatch() {
 	if !strings.HasPrefix(conf.Version, "v") {
 		for _, vp := range patch.UpgradePatches {
@@ -48,7 +57,7 @@ func InitUpgradePatch() {
 		}
 		return
 	}
-	if LastLaunchedVersion == conf.Version {
+	if LastLaunchedVersion == migrationVersion() {
 		return
 	}
 	if LastLaunchedVersion == "" {
