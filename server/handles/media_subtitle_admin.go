@@ -92,17 +92,6 @@ func UploadMediaSubtitle(c *gin.Context) {
 		common.ErrorResp(c, fmt.Errorf("failed to save subtitle: %w", err), 500)
 		return
 	}
-	err = db.UpsertMediaSubtitleState(&model.MediaSubtitleState{
-		PathHash:  sub.PathHash,
-		VideoPath: videoPath,
-		State:     "external",
-		Source:    "warehouse",
-		CheckedAt: time.Now(),
-	})
-	if err != nil {
-		common.ErrorResp(c, fmt.Errorf("subtitle saved but status update failed: %w", err), 500)
-		return
-	}
 	common.SuccessResp(c, gin.H{
 		"path_hash": sub.PathHash,
 		"language":  sub.Language,
@@ -202,8 +191,8 @@ func UpdateMediaSubtitleState(c *gin.Context) {
 
 // ListMediaSubtitleStates 管理员接口：分页列出字幕状态，可按状态过滤。
 func ListMediaSubtitleStates(c *gin.Context) {
-	state := strings.TrimSpace(c.Query("state"))
-	if state != "" && !subtitleStateValues[strings.ToLower(state)] {
+	state := strings.ToLower(strings.TrimSpace(c.Query("state")))
+	if state != "" && !subtitleStateValues[state] {
 		common.ErrorResp(c, fmt.Errorf("invalid state filter"), 400)
 		return
 	}

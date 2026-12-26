@@ -135,7 +135,23 @@ func CanUserAccessItem(user *model.User, item *model.MediaItem) bool {
 	if !MediaTypeEnabled(item.MediaType) {
 		return false
 	}
-	return CanUserAccessPath(user, MediaItemFilePath(item))
+	return canAccessEnabledItem(user, item)
+}
+
+func canAccessEnabledItem(user *model.User, item *model.MediaItem) bool {
+	return !item.Hidden && CanUserAccessPath(user, MediaItemFilePath(item))
+}
+
+func enabledMediaTypes() (map[model.MediaType]bool, error) {
+	configs, err := db.GetAllMediaConfigs()
+	if err != nil {
+		return nil, err
+	}
+	enabled := make(map[model.MediaType]bool, len(configs))
+	for _, cfg := range configs {
+		enabled[cfg.MediaType] = cfg.Enabled
+	}
+	return enabled, nil
 }
 
 // MediaTypeEnabled 判断某媒体类型是否启用扫描

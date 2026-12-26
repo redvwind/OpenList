@@ -185,12 +185,20 @@ func buildEmbySourcesForID(c *gin.Context, lib *embyLibrary, id string, target *
 				if len(ordered) == 1 {
 					return []embyMediaSource{buildEmbyMediaSource(c, id, ordered[0].Target, discoverSubs)}
 				}
+				var batch *subtitleBatch
+				if discoverSubs {
+					paths := make([]string, 0, len(ordered))
+					for _, v := range ordered {
+						paths = append(paths, v.Target.RawPath)
+					}
+					batch = loadSubtitleBatch(paths, true)
+				}
 				out := make([]embyMediaSource, 0, len(ordered))
 				for _, v := range ordered {
 					// 多版本时每个版本的源 ID 用该版本条目自己的对外 ID，
 					// 客户端取流/取字幕时回传它即可定位到对应文件。
 					sourceID := v.SourceID
-					source := buildEmbyMediaSource(c, sourceID, v.Target, discoverSubs)
+					source := buildEmbyMediaSourceWithBatch(c, sourceID, v.Target, discoverSubs, batch)
 					source.ItemId = id
 					if v.Label != "" {
 						source.Name = v.Label
@@ -207,6 +215,10 @@ func buildEmbySourcesForID(c *gin.Context, lib *embyLibrary, id string, target *
 // buildEmbyMediaSource 构造直连媒体源。discoverSubs 为 true 时额外探测
 // 外挂字幕（会列目录）；条目详情只需让客户端判定可播放，传 false 避免额外请求。
 func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, discoverSubs bool) embyMediaSource {
+	return buildEmbyMediaSourceWithBatch(c, id, target, discoverSubs, nil)
+}
+
+func buildEmbyMediaSourceWithBatch(c *gin.Context, id string, target *embyPlayTarget, discoverSubs bool, batch *subtitleBatch) embyMediaSource {
 	api := common_ApiBase(c)
 	isAudio := target.Item.MediaType == model.MediaTypeMusic
 	kind, streamType := "Videos", "Video"
@@ -278,7 +290,10 @@ func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, dis
 		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
 		var resolution subtitleStateResolution
 		if discoverSubs {
-			resolution = resolveExternalSubtitles(c.Request.Context(), target.RawPath)
+			if batch == nil {
+				batch = loadSubtitleBatch([]string{target.RawPath}, true)
+			}
+			resolution = batch.resolve(c.Request.Context(), target.RawPath)
 			if len(resolution.subs) > 0 {
 				appendExternalSubtitleStreams(&source, resolution.subs, id, embyRequestToken(c))
 			}
@@ -525,10 +540,7 @@ func serveEmbyImage(c *gin.Context, item *model.MediaItem, imageType string) {
 		return
 	}
 	if strings.HasPrefix(cover, "http://") || strings.HasPrefix(cover, "https://") {
-		// 只做 302，绝不服务端取图直返：源站带宽有限，图片流量必须走
-		// CDN。media_image_proxy_base 设为同域路径（如 /img）时重定向到
-		// 同域 /img/t/p/...，由前置 CDN（ESA）条件回源 TMDB 并边缘缓存；
-		// 同域跳转也兼容不跟随跨域重定向的客户端（如网易爆米花）。
+		// 通过重定向交给图片代理或 CDN，避免源站转发图片流量。
 		c.Redirect(302, rewriteImageProxy(cover))
 		return
 	}

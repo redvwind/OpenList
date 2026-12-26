@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -149,5 +150,25 @@ func TestEmbyProgressPersistenceFailure(t *testing.T) {
 	d, err := db.GetMediaUserData(admin.ID, itemID, 0)
 	if err != nil || d.PositionTicks != 123 {
 		t.Fatalf("persisted progress=%v err=%v", d, err)
+	}
+}
+
+func TestEmbySnapshotEvictsOneScopeAtCapacity(t *testing.T) {
+	s := &embySnapshotState{entries: make(map[string]*embySnapshotEntry)}
+	base := time.Now()
+	for i := range embySnapshotMaxScopes {
+		s.entries[strconv.Itoa(i)] = &embySnapshotEntry{builtAt: base.Add(time.Duration(i) * time.Second)}
+	}
+	s.publishLocked("new", &embyLibrary{})
+	if len(s.entries) != embySnapshotMaxScopes {
+		t.Fatalf("scope count = %d, want %d", len(s.entries), embySnapshotMaxScopes)
+	}
+	if s.entries["0"] != nil || s.entries["new"] == nil {
+		t.Fatalf("oldest scope was not individually evicted: %#v", s.entries)
+	}
+	for i := 1; i < embySnapshotMaxScopes; i++ {
+		if s.entries[strconv.Itoa(i)] == nil {
+			t.Fatalf("scope %d was unexpectedly evicted", i)
+		}
 	}
 }

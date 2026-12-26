@@ -245,7 +245,7 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 	return loadEmbyLibraryCached(user)
 }
 
-func buildEmbyLibrary(user *model.User) *embyLibrary {
+func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 	l := &embyLibrary{
 		user:              user,
 		scanPathLibraries: map[uint]string{},
@@ -253,20 +253,35 @@ func buildEmbyLibrary(user *model.User) *embyLibrary {
 		userData:          map[[2]uint]*model.MediaUserData{},
 		ids:               map[string]string{},
 	}
-	if paths, err := db.ListMediaScanPaths(model.MediaTypeVideo); err == nil {
-		for i := range paths {
-			if lib := videoLibraryForScanPath(&paths[i]); lib != "" {
-				l.scanPathLibraries[paths[i].ID] = lib
-			}
+	paths, err := db.ListMediaScanPaths(model.MediaTypeVideo)
+	if err != nil {
+		return l, err
+	}
+	for i := range paths {
+		if lib := videoLibraryForScanPath(&paths[i]); lib != "" {
+			l.scanPathLibraries[paths[i].ID] = lib
 		}
 	}
-	if MediaTypeEnabled(model.MediaTypeVideo) {
-		items, err := db.ListAllMediaItems(model.MediaTypeVideo)
-		if err == nil {
-			for i := range items {
-				if CanUserAccessItem(user, &items[i]) {
-					l.videos = append(l.videos, items[i])
-				}
+	enabled, err := enabledMediaTypes()
+	if err != nil {
+		return l, err
+	}
+	for _, mt := range []model.MediaType{model.MediaTypeVideo, model.MediaTypeMusic} {
+		if !enabled[mt] {
+			continue
+		}
+		items, err := db.ListAllMediaItems(mt)
+		if err != nil {
+			return l, err
+		}
+		for i := range items {
+			if !canAccessEnabledItem(user, &items[i]) {
+				continue
+			}
+			if mt == model.MediaTypeVideo {
+				l.videos = append(l.videos, items[i])
+			} else {
+				l.music = append(l.music, items[i])
 			}
 		}
 	}
@@ -284,16 +299,6 @@ func buildEmbyLibrary(user *model.User) *embyLibrary {
 		}
 		l.itemLibraries[it.ID] = lib
 	}
-	if MediaTypeEnabled(model.MediaTypeMusic) {
-		items, err := db.ListAllMediaItems(model.MediaTypeMusic)
-		if err == nil {
-			for i := range items {
-				if CanUserAccessItem(user, &items[i]) {
-					l.music = append(l.music, items[i])
-				}
-			}
-		}
-	}
 	ids := make([]uint, 0, len(l.videos)+len(l.music))
 	for _, it := range l.videos {
 		ids = append(ids, it.ID)
@@ -302,14 +307,16 @@ func buildEmbyLibrary(user *model.User) *embyLibrary {
 		ids = append(ids, it.ID)
 	}
 	if user != nil && len(ids) > 0 {
-		if list, err := db.ListMediaUserDataByItems(user.ID, ids); err == nil {
-			for i := range list {
-				d := list[i]
-				l.userData[[2]uint{d.ItemID, uint(d.EpisodeIndex)}] = &d
-			}
+		list, err := db.ListMediaUserDataByItems(user.ID, ids)
+		if err != nil {
+			return l, err
+		}
+		for i := range list {
+			d := &list[i]
+			l.userData[[2]uint{d.ItemID, uint(d.EpisodeIndex)}] = d
 		}
 	}
-	return l
+	return l, nil
 }
 
 // guid 返回内部 ID 对应的对外数字 ID，并登记反查映射。

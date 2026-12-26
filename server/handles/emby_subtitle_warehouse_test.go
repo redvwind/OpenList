@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -188,5 +189,42 @@ func TestEmbyWarehouseSubtitlePlaybackAndStreaming(t *testing.T) {
 	}
 	if cc := w.Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Fatalf("Cache-Control = %q, want no-cache", cc)
+	}
+}
+
+func TestSubtitleWarehouseLookupFailureDoesNotPersistNone(t *testing.T) {
+	_, item := setupExternalSubtitleTest(t)
+	path := MediaItemFilePath(item)
+	if err := db.GetDb().Migrator().DropTable(&model.MediaSubtitle{}); err != nil {
+		t.Fatal(err)
+	}
+	batch := loadSubtitleBatch([]string{path}, true)
+	res := batch.resolve(context.Background(), path)
+	if res.warehouseOK {
+		t.Fatal("warehouse lookup unexpectedly succeeded")
+	}
+	persistSubtitleState(&embyPlayTarget{RawPath: path, MediaInfo: `{"streams":[]}`}, &embyMediaSource{}, res)
+	if _, err := db.GetMediaSubtitleState(path); err == nil {
+		t.Fatal("failed warehouse lookup recorded a subtitle state")
+	}
+}
+
+func TestPersistSubtitleStateRefreshesChangedSource(t *testing.T) {
+	_, item := setupExternalSubtitleTest(t)
+	path := MediaItemFilePath(item)
+	if err := db.UpsertMediaSubtitleState(&model.MediaSubtitleState{
+		VideoPath: path, State: "external", Source: "warehouse",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := subtitleStateResolution{
+		subs:        []externalSubtitle{{FileName: "film.eng.srt", Ext: "srt", Language: "eng"}},
+		warehouseOK: true, probed: true,
+		existing: model.MediaSubtitleState{State: "external", Source: "warehouse"},
+	}
+	persistSubtitleState(&embyPlayTarget{RawPath: path, MediaInfo: `{"streams":[]}`}, &embyMediaSource{}, res)
+	state, err := db.GetMediaSubtitleState(path)
+	if err != nil || state.State != "external" || state.Source != "sidecar" {
+		t.Fatalf("state=%+v err=%v, want external/sidecar", state, err)
 	}
 }

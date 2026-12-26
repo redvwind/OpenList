@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 	"time"
 
@@ -132,5 +133,89 @@ func TestMediaSubtitleStateRoundTrip(t *testing.T) {
 	_, total, err = ListMediaSubtitleStates("external", 10, 0)
 	if err != nil || total != 0 {
 		t.Fatalf("filtered total = %d, err = %v, want 0", total, err)
+	}
+}
+
+func TestMediaSubtitleConcurrentUpsertAndDelete(t *testing.T) {
+	db = openTestDB(t, "ol_")
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SQLite 内存库按连接隔离。
+	pool.SetMaxOpenConns(1)
+	if err := db.AutoMigrate(&model.MediaSubtitle{}, &model.MediaSubtitleState{}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/movies/a.mkv"
+	results := make(chan error, 12)
+	for i := range cap(results) {
+		go func() {
+			results <- UpsertMediaSubtitle(&model.MediaSubtitle{VideoPath: path, Language: "eng", Ext: ".SRT", Content: []byte{byte(i)}})
+		}()
+	}
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	rows, err := ListMediaSubtitlesByPath(path)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	st, err := GetMediaSubtitleState(path)
+	if err != nil || st.State != "external" || st.Source != "warehouse" {
+		t.Fatalf("state=%v err=%v", st, err)
+	}
+	if err := DeleteMediaSubtitle(path, "eng", "srt"); err != nil {
+		t.Fatal(err)
+	}
+	st, err = GetMediaSubtitleState(path)
+	if err != nil || st.State != "unknown" || st.Source != "" {
+		t.Fatalf("deleted state=%v err=%v", st, err)
+	}
+}
+
+func TestMediaSubtitleRollback(t *testing.T) {
+	db = openTestDB(t, "ol_")
+	if err := db.AutoMigrate(&model.MediaSubtitle{}); err != nil {
+		t.Fatal(err)
+	}
+	sub := &model.MediaSubtitle{VideoPath: "/movies/a.mkv", Language: "eng", Ext: "srt"}
+	if err := UpsertMediaSubtitle(sub); err == nil {
+		t.Fatal("missing state table should fail upload")
+	}
+	if rows, err := ListMediaSubtitlesByPath(sub.VideoPath); err != nil || len(rows) != 0 {
+		t.Fatalf("partial upload %v err=%v", rows, err)
+	}
+	if err := db.Create(sub).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteMediaSubtitle(sub.VideoPath, sub.Language, sub.Ext); err == nil {
+		t.Fatal("missing state table should fail delete")
+	}
+	if rows, err := ListMediaSubtitlesByPath(sub.VideoPath); err != nil || len(rows) != 1 {
+		t.Fatalf("partial delete %v err=%v", rows, err)
+	}
+}
+
+func TestMediaSubtitleStateLimit(t *testing.T) {
+	db = openTestDB(t, "ol_")
+	if err := db.AutoMigrate(&model.MediaSubtitleState{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]model.MediaSubtitleState, 501)
+	for i := range rows {
+		rows[i].PathHash = strconv.Itoa(i)
+		rows[i].State = "unknown"
+	}
+	if err := db.CreateInBatches(rows, 100).Error; err != nil {
+		t.Fatal(err)
+	}
+	for limit, want := range map[int]int{-1: 50, 0: 50, 10: 10, 10000: 500} {
+		list, total, err := ListMediaSubtitleStates("unknown", limit, 0)
+		if err != nil || total != 501 || len(list) != want {
+			t.Fatalf("limit=%d rows=%d total=%d err=%v", limit, len(list), total, err)
+		}
 	}
 }
