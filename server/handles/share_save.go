@@ -16,6 +16,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/drivers/quark_uc"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/guardedhttp"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
@@ -302,6 +303,8 @@ func shareSignVal(ctx context.Context, client *driver115.Pan115Client, shareCode
 	return readShareProof(ctx, info.URL.URL, signCheck)
 }
 
+var shareProofClient = guardedhttp.NewClient(0, nil)
+
 func readShareProof(ctx context.Context, url, signCheck string) (string, error) {
 	first, last, ok := strings.Cut(signCheck, "-")
 	start, e1 := strconv.ParseUint(first, 10, 63)
@@ -315,7 +318,7 @@ func readShareProof(ctx context.Context, url, signCheck string) (string, error) 
 		return "", err
 	}
 	req.Header.Set("Range", "bytes="+signCheck)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := shareProofClient.Do(req)
 	if err != nil {
 		return "", err
 	}

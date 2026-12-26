@@ -3,6 +3,7 @@ package handles
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,5 +47,20 @@ func TestEmbyPrefetchDedupesSamePathAndUA(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("prefetch link calls = %d, want 1", got)
+	}
+}
+
+func TestPrefetchCacheBound(t *testing.T) {
+	cache := prefetchCache{entries: make(map[string]time.Time)}
+	now := time.Now()
+	for i := 0; i < embyPrefetchMaxSeen; i++ {
+		cache.reserve("/movie\x00"+strconv.Itoa(i), now)
+	}
+	if !cache.reserve("new", now) || cache.reserve("new", now) || len(cache.entries) != embyPrefetchMaxSeen {
+		t.Fatal("full cache must evict one entry and deduplicate its replacement")
+	}
+	cache.reserve("later", now.Add(embyPrefetchDedupeTTL))
+	if len(cache.entries) != 1 {
+		t.Fatalf("expired entries remain: %d", len(cache.entries))
 	}
 }

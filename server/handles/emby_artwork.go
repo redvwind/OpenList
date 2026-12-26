@@ -23,27 +23,23 @@ var dataURIPrefix = "data:image/"
 // 索引，条目图片信息走进程内缓存（见 emby_image_cache.go）。
 func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	var user *model.User
-	anonTagOnly := false
+	checkTag := false
 	if u, ok := embyAuth(c); ok {
 		user = u
 	} else if c.IsAborted() {
 		return
 	} else if allowAnon {
-		// 部分 Emby 客户端（如 Yamby）的封面 URL 不带 token，只能允许匿名访问。
-		// 访客启用时按访客权限过滤；否则只检查非空 tag 是否匹配。
-		// 允许省略 tag，因此不能依靠它保护图片隐私。
-		guest := embyImageGuest()
-		if guest != nil && !guest.Disabled {
+		// 部分客户端既不带 token 也不带 tag，默认兼容。严格模式同时保留访客权限过滤。
+		requireTag := setting.GetBool(conf.MediaEmbyRequireImageTag)
+		if requireTag && c.Query("tag") == "" {
+			embyUnauthorized(c)
+			return
+		}
+		if guest := embyImageGuest(); guest != nil && !guest.Disabled {
 			user = guest
+			checkTag = requireTag
 		} else {
-			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
-			// Primary URL 请求。此时返回 401 会被部分客户端当成鉴权
-			// 失败反复重试；无图应返回 404。
-			// 有图但无 tag 时放行：真实 Emby 的 tag 只是缓存标识，
-			// 部分客户端（如网易爆米花详情头图/Backdrop）拼图片 URL
-			// 时不带 tag 也不带 token，要求 tag 会导致详情页无图；
-			// 带了错误 tag 仍拒绝，避免把 tag 校验完全取消。
-			anonTagOnly = true
+			checkTag = true
 			user = &model.User{BasePath: "/"}
 		}
 	} else {
@@ -54,7 +50,7 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	orig, candidates := embyImageResolveCandidates(id)
 	if isEmbyVideoLibraryID(orig) || orig == embyLibMusic {
 		// 媒体库卡片封面：专用图标（Views 已下发对应 ImageTags）
-		if anonTagOnly && c.Query("tag") != "" && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
+		if checkTag && c.Query("tag") != "" && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
 			embyUnauthorized(c)
 			return
 		}
@@ -93,7 +89,7 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		c.Status(404)
 		return
 	}
-	if anonTagOnly {
+	if checkTag {
 		wantTag := func(item *model.MediaItem) string {
 			if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
 				return embyBackdropTag(item)

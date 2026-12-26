@@ -401,6 +401,9 @@ func (f mediaTestTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func mediaSetTransport(t *testing.T, transport http.RoundTripper) {
 	t.Helper()
+	prevCover, prevProof := coverClient.Transport, shareProofClient.Transport
+	coverClient.Transport, shareProofClient.Transport = transport, transport
+	t.Cleanup(func() { coverClient.Transport, shareProofClient.Transport = prevCover, prevProof })
 	previous := http.DefaultTransport
 	http.DefaultTransport = transport
 	t.Cleanup(func() { http.DefaultTransport = previous })

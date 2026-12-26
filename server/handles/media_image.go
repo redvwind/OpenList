@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/guardedhttp"
 	"github.com/OpenListTeam/OpenList/v4/internal/media/imgmime"
 	"github.com/OpenListTeam/OpenList/v4/internal/media/scraper"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
@@ -49,11 +50,8 @@ func hostAllowed(host string) bool {
 
 // safeCoverURL 校验封面地址的协议与域名（含重定向后的每一跳）
 func safeCoverURL(u *url.URL) error {
-	if u == nil {
-		return fmt.Errorf("empty url")
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("unsupported scheme")
+	if err := guardedhttp.ValidateURL(u); err != nil {
+		return err
 	}
 	if !hostAllowed(u.Hostname()) {
 		return fmt.Errorf("host not allowed")
@@ -115,24 +113,17 @@ func setSafeImageHeaders(c *gin.Context) {
 	c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
 }
 
+var coverClient = guardedhttp.NewClient(20*time.Second, safeCoverURL)
+
 // fetchCover 拉取图片，仅接受 200 且 Content-Type 为 image/*
 // 重定向的每一跳都重新做域名校验，避免白名单域名 302 到内网造成 SSRF。
 func fetchCover(ctx context.Context, raw string) (*http.Response, error) {
-	client := &http.Client{
-		Timeout: 20 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return fmt.Errorf("too many redirects")
-			}
-			return safeCoverURL(req.URL)
-		},
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; OpenList-Media/1.0)")
-	resp, err := client.Do(req)
+	resp, err := coverClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

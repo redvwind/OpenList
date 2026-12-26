@@ -197,7 +197,8 @@ const (
 	// media library master switch & protocol switches
 	MediaEnabled               = "media_enabled"                      // 媒体库总开关（PUBLIC，前端据此显示/隐藏）
 	MediaEmbyEnabled           = "media_emby_enabled"                 // Emby 兼容 API 开关
-	MediaEmbyHidePublicUsers   = "media_emby_hide_public_users"       // Emby /Users/Public 隐藏用户列表（默认关闭）
+	MediaEmbyHidePublicUsers   = "media_emby_hide_public_users"       // Emby /Users/Public 隐藏用户列表（新安装默认开启）
+	MediaEmbyRequireImageTag   = "media_emby_require_image_tag"       // 匿名取图必须提供有效 tag（默认关闭）
 	MediaEmbyDisableAdminLogin = "media_emby_disable_admin_login"     // Emby 禁止 admin 账号认证（默认关闭）
 	MediaLazyReceiveBase       = "media_lazy_receive_base"            // Emby lazy receive 落盘根目录（位于 115 Open 挂载下）
 	Media115OpsMount           = "media_115_ops_mount"                // 115 cookie 挂载路径（原生转存与秒传使用）

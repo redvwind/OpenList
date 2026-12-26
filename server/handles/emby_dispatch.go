@@ -227,7 +227,7 @@ func embyAPIInner(c *gin.Context) {
 	case len(lower) == 1 && lower[0] == "users" && method == "GET":
 		embyListUsers(c, user)
 	case len(lower) == 2 && lower[0] == "users" && lower[1] == "query":
-		embyQueryUsers(c)
+		embyQueryUsers(c, user)
 	case len(lower) == 2 && lower[0] == "users" && method == "GET":
 		embyGetUser(c, segs[1], user)
 	case len(lower) == 3 && lower[0] == "users" && lower[2] == "views":
@@ -235,7 +235,7 @@ func embyAPIInner(c *gin.Context) {
 	case len(lower) == 2 && lower[0] == "items" && lower[1] == "counts":
 		embyItemCounts(c, user)
 	case len(lower) == 2 && lower[0] == "library" && lower[1] == "refresh" && method == "POST":
-		embyLibraryRefresh(c)
+		embyLibraryRefresh(c, user)
 	case len(lower) == 2 && lower[0] == "library" && lower[1] == "selectablemediafolders":
 		embySelectableFolders(c, user)
 	case len(lower) == 3 && lower[0] == "library" && lower[1] == "virtualfolders" && lower[2] == "query":
@@ -636,7 +636,7 @@ func embyPublicUsers(c *gin.Context) {
 	users, _, err := op.GetUsers(1, -1)
 	if err == nil {
 		for i := range users {
-			if users[i].IsGuest() || users[i].Disabled {
+			if users[i].IsAdmin() || users[i].IsGuest() || users[i].Disabled {
 				continue
 			}
 			out = append(out, embyUserDtoOf(&users[i]))
@@ -646,10 +646,18 @@ func embyPublicUsers(c *gin.Context) {
 }
 
 func embyListUsers(c *gin.Context, current *model.User) {
-	users, _, err := op.GetUsers(1, -1)
+	out, err := embyVisibleUsers(current)
 	if err != nil {
 		c.JSON(500, gin.H{"Error": err.Error()})
 		return
+	}
+	c.JSON(200, out)
+}
+
+func embyVisibleUsers(current *model.User) ([]*embyUserDto, error) {
+	users, _, err := op.GetUsers(1, -1)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]*embyUserDto, 0, len(users))
 	for i := range users {
@@ -661,21 +669,14 @@ func embyListUsers(c *gin.Context, current *model.User) {
 		}
 		out = append(out, embyUserDtoOf(&users[i]))
 	}
-	c.JSON(200, out)
+	return out, nil
 }
 
-func embyQueryUsers(c *gin.Context) {
-	users, _, err := op.GetUsers(1, -1)
+func embyQueryUsers(c *gin.Context, current *model.User) {
+	out, err := embyVisibleUsers(current)
 	if err != nil {
 		c.JSON(500, gin.H{"Error": err.Error()})
 		return
-	}
-	out := make([]*embyUserDto, 0, len(users))
-	for i := range users {
-		if users[i].IsGuest() {
-			continue
-		}
-		out = append(out, embyUserDtoOf(&users[i]))
 	}
 	c.JSON(200, gin.H{"Items": out, "TotalRecordCount": len(out), "StartIndex": 0})
 }
@@ -692,6 +693,10 @@ func embyGetUser(c *gin.Context, idStr string, current *model.User) {
 			embyRespondAuthLookupError(c, err, "")
 			return
 		}
+		embyNotFound(c)
+		return
+	}
+	if !current.IsAdmin() && id != current.ID {
 		embyNotFound(c)
 		return
 	}
@@ -741,7 +746,11 @@ func scheduleLibraryRefresh() {
 	})
 }
 
-func embyLibraryRefresh(c *gin.Context) {
+func embyLibraryRefresh(c *gin.Context, current *model.User) {
+	if !current.IsAdmin() {
+		c.Status(403)
+		return
+	}
 	scheduleLibraryRefresh()
 	c.Status(204)
 }

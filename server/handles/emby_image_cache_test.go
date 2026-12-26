@@ -147,6 +147,7 @@ func TestEmbyImageAuthUserAccess(t *testing.T) {
 	}
 	op.Cache.ClearAll()
 	setEmbySecuritySetting(conf.MediaImageProxyBase, "/img")
+	setEmbySecuritySetting(conf.MediaEmbyRequireImageTag, "true")
 	token := "alice-image-token"
 	if err := db.CreateEmbyDevice(&model.EmbyDevice{
 		UserID: user.ID, DeviceID: "dev-alice-img",
@@ -199,4 +200,29 @@ func resetEmbyImageCache() {
 	embyImageCache.versionChecked = time.Time{}
 	embyImageCache.guest = nil
 	embyImageCache.guestChecked = time.Time{}
+}
+
+func TestEmbyRequireImageTag(t *testing.T) {
+	movie, _, _ := setupEmbyImageCacheTest(t)
+	for _, tc := range []struct {
+		id, tag string
+		status  int
+	}{
+		{fmt.Sprintf("mv-%d", movie.ID), embyImageTag(&movie), 302},
+		{embyLibMusic, libraryCoverTag(embyLibMusic), 200},
+	} {
+		setEmbySecuritySetting(conf.MediaEmbyRequireImageTag, "false")
+		if w := embyImageRequest(tc.id, "/"); w.Code != tc.status {
+			t.Errorf("default %s: %d", tc.id, w.Code)
+		}
+		setEmbySecuritySetting(conf.MediaEmbyRequireImageTag, "true")
+		for _, target := range []string{"/", "/?tag=", "/?tag=wrong"} {
+			if w := embyImageRequest(tc.id, target); w.Code != 401 {
+				t.Errorf("%s %s: %d", tc.id, target, w.Code)
+			}
+		}
+		if w := embyImageRequest(tc.id, "/?tag="+tc.tag); w.Code != tc.status {
+			t.Errorf("valid tag %s: %d", tc.id, w.Code)
+		}
+	}
 }
