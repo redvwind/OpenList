@@ -6,7 +6,7 @@
 
 ## 安装
 
-首个计划版本为 `v0.1.0`。发布前可从源码构建。发布后可选以下方式安装。
+首个计划版本为 `v4.3.0`。发布前可从源码构建。发布后可选以下方式安装。
 
 - **Docker**　使用本仓库的 [docker-compose.yml](docker-compose.yml)，在仓库根目录运行 `docker compose up -d`。默认拉取 `ghcr.io/redvwind/openlist:latest`。首次启动请限制外部访问，在受控网络完成初始化。
 - **二进制**　从[本分支 Releases](https://github.com/redvwind/OpenList/releases) 下载对应系统和架构的压缩包。解压后在固定目录运行 `./openlist server --data ./data`（Windows 使用 `openlist.exe`）。
