@@ -7,9 +7,9 @@ gitCommit=$(git log --pretty=format:"%h" -1)
 # Set frontend repository, default to OpenListTeam/OpenList-Frontend
 frontendRepo="${FRONTEND_REPO:-OpenListTeam/OpenList-Frontend}"
 
-githubAuthArgs=""
+githubAuthArgs=()
 if [ -n "$GITHUB_TOKEN" ]; then
-  githubAuthArgs="--header \"Authorization: Bearer $GITHUB_TOKEN\""
+  githubAuthArgs=(-H "Authorization: Bearer $GITHUB_TOKEN")
 fi
 
 if [ "$1" = "dev" ]; then
@@ -19,10 +19,14 @@ elif [ "$1" = "beta" ]; then
   version="beta"
   webVersion="rolling"
 else
-  git tag -d beta || true
-  # Always true if there's no tag
-  version=$(git describe --abbrev=0 --tags 2>/dev/null || echo "v0.0.0")
-  webVersion=$(eval "curl -fsSL --max-time 2 $githubAuthArgs \"https://api.github.com/repos/$frontendRepo/releases/latest\"" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/\"//g;s/,//g;s/ //g')
+  version=$(git describe --abbrev=0 --tags --exclude beta 2>/dev/null || echo "v0.0.0")
+  if [ "$GITHUB_REF_TYPE" = tag ]; then
+    version="$GITHUB_REF_NAME"
+  fi
+  if [ "$1" = release ]; then
+    release_json=$(curl -fsSL --retry 3 --max-time 30 "${githubAuthArgs[@]}" "https://api.github.com/repos/$frontendRepo/releases/latest")
+    webVersion=$(jq -er '.tag_name' <<< "$release_json")
+  fi
 fi
 
 echo "backend version: $version"
@@ -110,7 +114,7 @@ ResolveFrontendDistURL() {
 }
 
 FetchWebRolling() {
-  pre_release_json=$(eval "curl -fsSL --max-time 2 $githubAuthArgs -H \"Accept: application/vnd.github.v3+json\" \"https://api.github.com/repos/$frontendRepo/releases/tags/edge\"")
+  pre_release_json=$(curl -fsSL --retry 3 --max-time 30 "${githubAuthArgs[@]}" "https://api.github.com/repos/$frontendRepo/releases/tags/edge")
   pre_release_assets=$(echo "$pre_release_json" | jq -r '.assets[].browser_download_url')
 
   pre_release_tar_url=$(ResolveFrontendDistURL "$pre_release_assets" "edge")
@@ -122,14 +126,14 @@ FetchWebRolling() {
 }
 
 FetchWebRelease() {
-  release_json=$(eval "curl -fsSL --max-time 2 $githubAuthArgs -H \"Accept: application/vnd.github.v3+json\" \"https://api.github.com/repos/$frontendRepo/releases/latest\"")
-  release_assets=$(echo "$release_json" | jq -r '.assets[].browser_download_url')
+  release_assets=$(jq -r '.assets[].browser_download_url' <<< "$release_json")
   release_tar_url=$(ResolveFrontendDistURL "$release_assets" "${webVersion:-latest}")
   
-  curl -fsSL "$release_tar_url" -o dist.tar.gz
+  curl -fsSL --retry 3 "$release_tar_url" -o dist.tar.gz
   rm -rf public/dist && mkdir -p public/dist
   tar -zxvf dist.tar.gz -C public/dist
   rm -rf dist.tar.gz
+  test -s public/dist/index.html
 }
 
 BuildWinArm64() {
@@ -528,7 +532,7 @@ BuildReleaseFreeBSD() {
   mkdir -p "build/freebsd"
   
   # Get latest FreeBSD 14.x release version from GitHub 
-  freebsd_version=$(eval "curl -fsSL --max-time 2 $githubAuthArgs \"https://api.github.com/repos/freebsd/freebsd-src/tags\"" | \
+  freebsd_version=$(curl -fsSL --retry 3 --max-time 30 "${githubAuthArgs[@]}" "https://api.github.com/repos/freebsd/freebsd-src/tags" | \
     jq -r '.[].name' | \
     grep '^release/14\.' | \
     grep -v -- '-p[0-9]*$' | \
@@ -598,7 +602,7 @@ MakeRelease() {
   done
   cd compress
 
-  find . -type f -print0 | xargs -0 md5sum >"$1"
+  find . -type f ! -name "$1" -print0 | xargs -0 md5sum >"$1"
   cat "$1"
   cd ../..
 }
