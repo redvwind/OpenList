@@ -735,7 +735,7 @@ func applyTMDBDetailMetadata(item *model.MediaItem, detail *tmdbMovieDetail, med
 	if item.Cover == "" && detail.PosterPath != "" {
 		item.Cover = tmdbImageBase + detail.PosterPath
 	}
-	if item.Cover != "" && item.Backdrop == "" && detail.BackdropPath != "" {
+	if item.Backdrop == "" && detail.BackdropPath != "" {
 		item.Backdrop = tmdbBackdropBase + detail.BackdropPath
 	}
 	if item.Genre == "" {

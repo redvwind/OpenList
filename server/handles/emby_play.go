@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -24,6 +25,8 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
+	"gorm.io/gorm"
 )
 
 // embyPlayTarget 播放目标（条目或某一集）
@@ -745,7 +748,10 @@ func embySessionPlaying(c *gin.Context, user *model.User, action string) {
 		ratio := float64(position) / float64(embyTicks(target.Duration))
 		played = ratio >= 0.9
 	}
-	applyProgress(user, target, position, played, stopped)
+	if err := applyProgress(user, target, position, played); err != nil {
+		embyUserDataError(c, err)
+		return
+	}
 	c.Status(204)
 }
 
@@ -767,17 +773,41 @@ func embySaveProgress(c *gin.Context, user *model.User, id string, start bool) {
 	if stopped && target.Duration > 0 {
 		played = float64(position)/float64(embyTicks(target.Duration)) >= 0.9
 	}
-	applyProgress(user, target, position, played, stopped)
+	if err := applyProgress(user, target, position, played); err != nil {
+		embyUserDataError(c, err)
+		return
+	}
 	c.Status(204)
 }
 
-func applyProgress(user *model.User, target *embyPlayTarget, position int64, played bool, stopped bool) {
-	if user == nil || target == nil {
-		return
-	}
+func embyUserDataError(c *gin.Context, err error) {
+	log.Errorf("Emby 用户数据持久化失败: %v", err)
+	c.Status(http.StatusInternalServerError)
+}
+
+func loadEmbyUserData(user *model.User, target *embyPlayTarget) (*model.MediaUserData, error) {
 	d, err := db.GetMediaUserData(user.ID, target.ItemID, target.EpisodeNo)
-	if err != nil || d == nil {
-		d = &model.MediaUserData{UserID: user.ID, ItemID: target.ItemID, EpisodeIndex: target.EpisodeNo}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &model.MediaUserData{UserID: user.ID, ItemID: target.ItemID, EpisodeIndex: target.EpisodeNo}, nil
+	}
+	return d, err
+}
+
+func saveEmbyUserData(user *model.User, d *model.MediaUserData) error {
+	if err := db.SaveMediaUserData(d); err != nil {
+		return err
+	}
+	refreshEmbySnapshotUserData(user, d)
+	return nil
+}
+
+func applyProgress(user *model.User, target *embyPlayTarget, position int64, played bool) error {
+	if user == nil || target == nil {
+		return nil
+	}
+	d, err := loadEmbyUserData(user, target)
+	if err != nil {
+		return err
 	}
 	d.PositionTicks = position
 	if played {
@@ -787,8 +817,7 @@ func applyProgress(user *model.User, target *embyPlayTarget, position int64, pla
 	}
 	now := time.Now()
 	d.LastPlayedAt = &now
-	_ = db.SaveMediaUserData(d)
-	refreshEmbySnapshotUserData(user, d)
+	return saveEmbyUserData(user, d)
 }
 
 func embySetPlayed(c *gin.Context, user *model.User, id string, played bool) {
@@ -804,9 +833,10 @@ func embySetPlayed(c *gin.Context, user *model.User, id string, played bool) {
 		embyNotFound(c)
 		return
 	}
-	d, err := db.GetMediaUserData(user.ID, target.ItemID, target.EpisodeNo)
-	if err != nil || d == nil {
-		d = &model.MediaUserData{UserID: user.ID, ItemID: target.ItemID, EpisodeIndex: target.EpisodeNo}
+	d, err := loadEmbyUserData(user, target)
+	if err != nil {
+		embyUserDataError(c, err)
+		return
 	}
 	d.Played = played
 	if played {
@@ -817,8 +847,10 @@ func embySetPlayed(c *gin.Context, user *model.User, id string, played bool) {
 	}
 	now := time.Now()
 	d.LastPlayedAt = &now
-	_ = db.SaveMediaUserData(d)
-	refreshEmbySnapshotUserData(user, d)
+	if err := saveEmbyUserData(user, d); err != nil {
+		embyUserDataError(c, err)
+		return
+	}
 	c.JSON(200, gin.H{
 		"PlaybackPositionTicks": d.PositionTicks,
 		"PlayCount":             d.PlayCount,
@@ -850,17 +882,20 @@ func embyMarkContainerPlayed(c *gin.Context, user *model.User, lib *embyLibrary,
 		}
 	}
 	for _, t := range targets {
-		d, err := db.GetMediaUserData(user.ID, t.ItemID, t.EpisodeNo)
-		if err != nil || d == nil {
-			d = &model.MediaUserData{UserID: user.ID, ItemID: t.ItemID, EpisodeIndex: t.EpisodeNo}
+		d, err := loadEmbyUserData(user, t)
+		if err != nil {
+			embyUserDataError(c, err)
+			return
 		}
 		d.Played = played
 		d.PositionTicks = 0
 		if !played {
 			d.PlayCount = 0
 		}
-		_ = db.SaveMediaUserData(d)
-		refreshEmbySnapshotUserData(user, d)
+		if err := saveEmbyUserData(user, d); err != nil {
+			embyUserDataError(c, err)
+			return
+		}
 	}
 	c.Status(204)
 }
@@ -872,13 +907,16 @@ func embySetFavorite(c *gin.Context, user *model.User, id string, fav bool) {
 		embyNotFound(c)
 		return
 	}
-	d, err := db.GetMediaUserData(user.ID, target.ItemID, target.EpisodeNo)
-	if err != nil || d == nil {
-		d = &model.MediaUserData{UserID: user.ID, ItemID: target.ItemID, EpisodeIndex: target.EpisodeNo}
+	d, err := loadEmbyUserData(user, target)
+	if err != nil {
+		embyUserDataError(c, err)
+		return
 	}
 	d.IsFavorite = fav
-	_ = db.SaveMediaUserData(d)
-	refreshEmbySnapshotUserData(user, d)
+	if err := saveEmbyUserData(user, d); err != nil {
+		embyUserDataError(c, err)
+		return
+	}
 	c.JSON(200, gin.H{
 		"PlaybackPositionTicks": d.PositionTicks,
 		"PlayCount":             d.PlayCount,
@@ -897,9 +935,10 @@ func embyUpdateUserData(c *gin.Context, user *model.User, id string) {
 	}
 	var body map[string]any
 	_ = c.ShouldBindJSON(&body)
-	d, err := db.GetMediaUserData(user.ID, target.ItemID, target.EpisodeNo)
-	if err != nil || d == nil {
-		d = &model.MediaUserData{UserID: user.ID, ItemID: target.ItemID, EpisodeIndex: target.EpisodeNo}
+	d, err := loadEmbyUserData(user, target)
+	if err != nil {
+		embyUserDataError(c, err)
+		return
 	}
 	if v, ok := body["Played"].(bool); ok {
 		d.Played = v
@@ -916,8 +955,10 @@ func embyUpdateUserData(c *gin.Context, user *model.User, id string) {
 	if v, ok := body["PlayCount"].(float64); ok {
 		d.PlayCount = int(v)
 	}
-	_ = db.SaveMediaUserData(d)
-	refreshEmbySnapshotUserData(user, d)
+	if err := saveEmbyUserData(user, d); err != nil {
+		embyUserDataError(c, err)
+		return
+	}
 	c.JSON(200, gin.H{
 		"PlaybackPositionTicks": d.PositionTicks,
 		"PlayCount":             d.PlayCount,

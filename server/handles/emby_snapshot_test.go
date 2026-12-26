@@ -3,15 +3,19 @@ package handles
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func TestEmbySnapshotCacheAndInvalidation(t *testing.T) {
@@ -95,5 +99,55 @@ func TestEmbyGzipMiddleware(t *testing.T) {
 	}
 	if rec.Body.Len() >= len(payload) {
 		t.Fatalf("gzip body %d not smaller than %d", rec.Body.Len(), len(payload))
+	}
+}
+
+func TestEmbyFacetsConcurrentFirstRead(t *testing.T) {
+	lib := &embyLibrary{videos: []model.MediaItem{{Genre: "Drama", ReleaseDate: "2024-01-01"}}}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			<-start
+			genres, _, years := embyLibraryFacets(lib)
+			if len(genres) != 1 || genres[0] != "Drama" || len(years) != 1 || years[0] != 2024 {
+				t.Errorf("genres=%v years=%v", genres, years)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+}
+
+func TestEmbyProgressPersistenceFailure(t *testing.T) {
+	admin, items := setupEmbyMultiVersionTest(t)
+	lib := loadEmbyLibrary(admin)
+	itemID := items[2].ID
+	id := "mv-" + strconv.Itoa(int(itemID))
+	save := func(position string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/?PositionTicks="+position, nil)
+		embySaveProgress(c, admin, id, false)
+		return c.Writer.Status()
+	}
+	if status := save("123"); status != 204 || lib.userDataOf(itemID, 0).PlaybackPositionTicks != 123 {
+		t.Fatalf("initial save status=%d", status)
+	}
+	database := db.GetDb()
+	const callback = "test:reject_progress_update"
+	if err := database.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) { tx.AddError(errors.New("update failed")) }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Callback().Update().Remove(callback) })
+	if status := save("456"); status != 500 {
+		t.Fatalf("failed save status=%d", status)
+	}
+	if got := lib.userDataOf(itemID, 0).PlaybackPositionTicks; got != 123 {
+		t.Fatalf("cached position=%d", got)
+	}
+	d, err := db.GetMediaUserData(admin.ID, itemID, 0)
+	if err != nil || d.PositionTicks != 123 {
+		t.Fatalf("persisted progress=%v err=%v", d, err)
 	}
 }

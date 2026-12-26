@@ -206,7 +206,8 @@ type embyLibrary struct {
 	albumByKeyMap  map[string]*embyAlbum
 	episodesCache  map[string][]*embyEpisode
 	childrenCache  map[string][]*embyItem
-	facetsCache    *embyFacets
+	facetsOnce     sync.Once
+	facetsCache    embyFacets
 }
 
 func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
@@ -1619,12 +1620,13 @@ type embyFacets struct {
 }
 
 func embyLibraryFacets(lib *embyLibrary) (genres, tags []string, years []int) {
-	if lib.facetsCache != nil {
-		return lib.facetsCache.genres, lib.facetsCache.tags, lib.facetsCache.years
-	}
-	defer func() {
-		lib.facetsCache = &embyFacets{genres: genres, tags: tags, years: years}
-	}()
+	lib.facetsOnce.Do(func() {
+		lib.facetsCache.genres, lib.facetsCache.tags, lib.facetsCache.years = buildEmbyFacets(lib)
+	})
+	return lib.facetsCache.genres, lib.facetsCache.tags, lib.facetsCache.years
+}
+
+func buildEmbyFacets(lib *embyLibrary) (genres, tags []string, years []int) {
 	genreSeen := map[string]bool{}
 	tagSeen := map[string]bool{}
 	yearSeen := map[int]bool{}

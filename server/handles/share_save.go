@@ -3,9 +3,12 @@ package handles
 import (
 	"context"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
@@ -264,7 +267,7 @@ func save115Share(ctx context.Context, shareCode, receiveCode, targetPath, targe
 				}
 				res, err := d115.RapidSave(ctx, dstID, f.FileName, int64(f.Size), f.Sha1, "", "", "")
 				if err == nil && res.Status != 2 && (res.Status == 6 || res.Status == 7 || res.Status == 8) {
-					signVal, serr := shareSignVal(client, shareCode, receiveCode, f.FileID, res.SignCheck)
+					signVal, serr := shareSignVal(ctx, client, shareCode, receiveCode, f.FileID, res.SignCheck)
 					if serr == nil {
 						res, err = d115.RapidSave(ctx, dstID, f.FileName, int64(f.Size), f.Sha1, "", res.SignKey, signVal)
 					} else {
@@ -291,24 +294,48 @@ func save115Share(ctx context.Context, shareCode, receiveCode, targetPath, targe
 }
 
 // shareSignVal 从分享直链 Range 读取 SignCheck 范围并算 SHA1。
-func shareSignVal(client *driver115.Pan115Client, shareCode, receiveCode, fileID, signCheck string) (string, error) {
-	parts := strings.Split(signCheck, "-")
-	if len(parts) != 2 {
-		return "", fmt.Errorf("bad sign_check %q", signCheck)
-	}
+func shareSignVal(ctx context.Context, client *driver115.Pan115Client, shareCode, receiveCode, fileID, signCheck string) (string, error) {
 	info, err := client.DownloadByShareCode(shareCode, receiveCode, fileID)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequest(http.MethodGet, info.URL.URL, nil)
+	return readShareProof(ctx, info.URL.URL, signCheck)
+}
+
+func readShareProof(ctx context.Context, url, signCheck string) (string, error) {
+	first, last, ok := strings.Cut(signCheck, "-")
+	start, e1 := strconv.ParseUint(first, 10, 63)
+	end, e2 := strconv.ParseUint(last, 10, 63)
+	if !ok || e1 != nil || e2 != nil || end < start || end-start > math.MaxInt64-2 {
+		return "", fmt.Errorf("bad sign_check %q", signCheck)
+	}
+	size := int64(end-start) + 1
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Range", "bytes="+parts[0]+"-"+parts[1])
+	req.Header.Set("Range", "bytes="+signCheck)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	return utils.HashReader(utils.SHA1, resp.Body)
+	if resp.StatusCode != http.StatusPartialContent {
+		return "", fmt.Errorf("range request: %s", resp.Status)
+	}
+	interval, total, ok := strings.Cut(resp.Header.Get("Content-Range"), "/")
+	length, parseErr := strconv.ParseUint(total, 10, 64)
+	if !ok || !strings.EqualFold(interval, "bytes "+signCheck) || (total != "*" && (parseErr != nil || length <= end)) {
+		return "", fmt.Errorf("invalid Content-Range for %s", signCheck)
+	}
+	// 多读一个字节以检测超长响应。
+	body := &io.LimitedReader{R: resp.Body, N: size + 1}
+	proof, err := utils.HashReader(utils.SHA1, body)
+	if err != nil {
+		return "", err
+	}
+	if body.N != 1 {
+		return "", fmt.Errorf("range length mismatch: got %d, want %d", size+1-body.N, size)
+	}
+	return proof, nil
 }
