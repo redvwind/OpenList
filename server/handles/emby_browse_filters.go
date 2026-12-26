@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -274,6 +275,34 @@ func sortEmbyItems(items []*embyItem, sortBy, order string) {
 			items[i], items[j] = items[j], items[i]
 		}
 		return
+	}
+	// Fold each name once per request without mutating shared snapshot items.
+	if len(keys) == 1 {
+		switch key := strings.ToLower(keys[0]); key {
+		case "name", "sortname", "seriessortname":
+			type namedItem struct {
+				item *embyItem
+				name string
+			}
+			named := make([]namedItem, len(items))
+			for i, it := range items {
+				name := it.SortName
+				if key == "seriessortname" {
+					name = it.SeriesName
+				}
+				named[i] = namedItem{it, strings.ToLower(name)}
+			}
+			slices.SortStableFunc(named, func(a, b namedItem) int {
+				if desc {
+					return strings.Compare(b.name, a.name)
+				}
+				return strings.Compare(a.name, b.name)
+			})
+			for i, v := range named {
+				items[i] = v.item
+			}
+			return
+		}
 	}
 	cmp := func(a, b *embyItem, key string) int {
 		switch strings.ToLower(key) {
