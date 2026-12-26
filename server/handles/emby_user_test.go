@@ -106,8 +106,8 @@ func TestEmbyPublicUsersHideSetting(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &users); err != nil {
 		t.Fatal(err)
 	}
-	if len(users) != 2 {
-		t.Fatalf("hide=false returned %d users, want 2", len(users))
+	if len(users) != 1 || users[0].Name != "alice" {
+		t.Fatalf("unexpected public list: %s", w.Body.String())
 	}
 
 	setEmbySecuritySetting(conf.MediaEmbyHidePublicUsers, "true")
@@ -379,5 +379,61 @@ func TestEmbyCompleteAuthDeviceInfoFallback(t *testing.T) {
 	if dev.DeviceID != "filmly-device" || dev.DeviceName != "Pixel" ||
 		dev.Client != "Filmly Android" || dev.Version != "2.12.16" {
 		t.Fatalf("device info not parsed from X-Emby-* headers: %+v", dev)
+	}
+}
+
+func TestEmbyUserAccess(t *testing.T) {
+	admin, user := setupEmbySecurityTest(t)
+	for current, count := range map[*model.User]int{admin: 2, user: 1} {
+		c, w := newEmbyTestContext("GET", "/Users/Query", "", "")
+		embyQueryUsers(c, current)
+		var result struct {
+			Items            []embyUserDto
+			TotalRecordCount int
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Items) != count || result.TotalRecordCount != count || (count == 1 && result.Items[0].Name != user.Username) {
+			t.Fatalf("query as %s: %s", current.Username, w.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		current *model.User
+		id      string
+		status  int
+	}{
+		{user, "me", 200},
+		{user, embyUserGUID(user.ID), 200},
+		{user, embyUserGUID(admin.ID), 404},
+		{user, strconv.Itoa(int(admin.ID)), 404},
+		{admin, embyUserGUID(user.ID), 200},
+	} {
+		c, w := newEmbyTestContext("GET", "/Users/"+tc.id, "", "")
+		embyGetUser(c, tc.id, tc.current)
+		if w.Code != tc.status {
+			t.Errorf("%s fetching %s: %d", tc.current.Username, tc.id, w.Code)
+		}
+	}
+}
+
+func TestEmbyLibraryRefreshAdminOnly(t *testing.T) {
+	admin, user := setupEmbySecurityTest(t)
+	before := embyRefreshTimer
+	defer func() {
+		if embyRefreshTimer != before {
+			embyRefreshTimer.Stop()
+			embyRefreshTimer = before
+		}
+	}()
+	c, _ := newEmbyTestContext("POST", "/Library/Refresh", "", "")
+	embyLibraryRefresh(c, user)
+	if c.Writer.Status() != 403 || embyRefreshTimer != before {
+		t.Fatal("non-admin must not schedule a scan")
+	}
+	c, _ = newEmbyTestContext("POST", "/Library/Refresh", "", "")
+	embyLibraryRefresh(c, admin)
+	if c.Writer.Status() != 204 || embyRefreshTimer == before {
+		t.Fatal("admin refresh not scheduled")
 	}
 }

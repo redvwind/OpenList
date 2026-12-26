@@ -103,7 +103,7 @@
 4. 有影片入库后，打开详情并实际播放。取流优先通过 302 跳转到网盘直链，解析失败时可能回落到签名直链。
 
 对外使用 HTTPS，限制管理入口和源站访问。反向代理要保留重定向和范围请求，否则可能出现能浏览、无法播放或拖动失败的情况。
-可按需开启 `media_emby_hide_public_users` 隐藏用户列表，开启 `media_emby_disable_admin_login` 禁止管理员从 Emby 入口登录。
+新安装默认隐藏公开用户列表，升级保留原值，建议开启 `media_emby_hide_public_users`。关闭时也不会列出管理员。匿名取图默认兼容省略 tag 的客户端，可开启 `media_emby_require_image_tag` 要求有效 tag。开启 `media_emby_disable_admin_login` 禁止管理员从 Emby 入口登录。
 
 详见 [TLS 与反向代理](FORK.md#tls-与反向代理)、[登录相关设置](FORK.md#本分支新增设置)和[播放直链策略](FORK.md#播放预取115-直链缓存与-302-重定向)。
 

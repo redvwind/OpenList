@@ -32,10 +32,11 @@ const (
 	embyPrefetchMinGap     = 1100 * time.Millisecond // 115 驱动限速 1 次/秒
 	embyPrefetchTimeout    = 20 * time.Second
 	embyPrefetchMaxPending = 4
+	embyPrefetchMaxSeen    = 4096
 )
 
 var (
-	embyPrefetchSeen    sync.Map // key: path + "\x00" + UA -> 过期时间 (time.Time)
+	embyPrefetchSeen    = prefetchCache{entries: make(map[string]time.Time)} // key: path + "\x00" + UA -> 过期时间 (time.Time)
 	embyPrefetchSlots   = make(chan struct{}, embyPrefetchMaxPending)
 	embyPrefetchGapMu   sync.Mutex
 	embyPrefetchLastRun time.Time
@@ -71,28 +72,62 @@ func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget) {
 	embyPrefetchLinkAsync(def.RawPath, c.ClientIP(), header)
 }
 
+type prefetchCache struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+func (cache *prefetchCache) reserve(key string, now time.Time) bool {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if now.Before(cache.entries[key]) {
+		return false
+	}
+	if len(cache.entries) >= embyPrefetchMaxSeen {
+		for k, expiry := range cache.entries {
+			if !now.Before(expiry) {
+				delete(cache.entries, k)
+			}
+		}
+		if len(cache.entries) >= embyPrefetchMaxSeen {
+			for k := range cache.entries {
+				delete(cache.entries, k)
+				break
+			}
+		}
+	}
+	cache.entries[key] = now.Add(embyPrefetchDedupeTTL)
+	return true
+}
+
+func (cache *prefetchCache) Delete(key string) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	delete(cache.entries, key)
+}
+
 func embyPrefetchLinkAsync(path, ip string, header http.Header) {
 	ua := header.Get("User-Agent")
 	key := path + "\x00" + ua
-	now := time.Now()
-	if v, ok := embyPrefetchSeen.Load(key); ok {
-		if exp, ok := v.(time.Time); ok && now.Before(exp) {
-			return
-		}
-	}
-	// 先占去重位再排队，避免详情+PlaybackInfo 连发重复预取
-	embyPrefetchSeen.Store(key, now.Add(embyPrefetchDedupeTTL))
+	// 队列满时不占去重位，也不触发清理。
 	select {
 	case embyPrefetchSlots <- struct{}{}:
 	default:
-		// 队列满：丢弃本次预取（播放时走原有取链路径），并释放去重位允许稍后重试
-		embyPrefetchSeen.Delete(key)
+		return
+	}
+	now := time.Now()
+	if !embyPrefetchSeen.reserve(key, now) {
+		<-embyPrefetchSlots
 		return
 	}
 	go func() {
 		defer func() { <-embyPrefetchSlots }()
 		if err := embyPrefetchRun(path, ip, header); err != nil {
-			embyPrefetchSeen.Store(key, time.Now().Add(embyPrefetchFailTTL))
+			embyPrefetchSeen.mu.Lock()
+			if embyPrefetchSeen.entries[key] == now.Add(embyPrefetchDedupeTTL) {
+				embyPrefetchSeen.entries[key] = time.Now().Add(embyPrefetchFailTTL)
+			}
+			embyPrefetchSeen.mu.Unlock()
 			log.Debugf("emby prefetch link %s failed: %v", path, err)
 		}
 	}()

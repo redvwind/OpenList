@@ -82,7 +82,7 @@ func seedEmby50K(t *testing.T) {
 					if i < 2 {
 						// Suppress asynchronous link prefetch against nonexistent storage.
 						key := p + "\x00bench50k"
-						embyPrefetchSeen.Store(key, time.Now().Add(time.Hour))
+						embyPrefetchSeen.reserve(key, time.Now())
 						t.Cleanup(func() { embyPrefetchSeen.Delete(key) })
 						processExternalSubtitleCache.set(p, matchExternalSubtitles(it.FileName, []string{strings.TrimSuffix(it.FileName, ".mkv") + ".en.srt"}))
 					}

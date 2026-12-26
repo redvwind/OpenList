@@ -20,6 +20,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/guardedhttp"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/internal/sign"
@@ -202,7 +203,7 @@ func DownloadCoverToStorage(ctx context.Context, imgURL, rawPath, thumbMode, thu
 	data, contentType, err := fetchImageBytes(ctx, imgURL)
 	if err != nil {
 		// 部分网络环境无法直连图片域名，回退到公共图片网关
-		if u, parseErr := url.Parse(imgURL); parseErr == nil {
+		if u, parseErr := url.Parse(imgURL); parseErr == nil && guardedhttp.ValidateURL(u) == nil {
 			gateway := "https://wsrv.nl/?url=" + url.QueryEscape(
 				strings.TrimPrefix(strings.TrimPrefix(u.String(), "https://"), "http://"),
 			)
@@ -215,14 +216,15 @@ func DownloadCoverToStorage(ctx context.Context, imgURL, rawPath, thumbMode, thu
 	return SaveThumb(ctx, thumbMode, thumbPath, rawPath, contentType, data)
 }
 
+var thumbClient = guardedhttp.NewClient(20*time.Second, nil)
+
 func fetchImageBytes(ctx context.Context, raw string) ([]byte, string, error) {
-	client := &http.Client{Timeout: 20 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, "", err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; OpenList-Media/1.0)")
-	resp, err := client.Do(req)
+	resp, err := thumbClient.Do(req)
 	if err != nil {
 		return nil, "", err
 	}
