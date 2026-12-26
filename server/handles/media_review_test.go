@@ -247,7 +247,11 @@ func TestDeferredCoverDiscardKeepsReferencesAndReclaimsOrphans(t *testing.T) {
 	}
 	path := filepath.Join(scraper.RuntimeThumbRoot(thumbsDirName()), filepath.Base(cover))
 	item := createReviewTrack(t, "shared.mp3", 2, cover)
-	for _, tc := range []struct { id uint; cover string; code int }{
+	for _, tc := range []struct {
+		id    uint
+		cover string
+		code  int
+	}{
 		{43, cover, 400},
 		{42, cover + "/../other.png", 400},
 		{42, cover, 200},
@@ -344,7 +348,10 @@ func TestMediaAggregatesAuthorizeBeforeSummaryAndPaging(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = op.DeleteMetaById(meta.ID) })
 	}
-	for i, fixture := range []struct { folder, name, cover string; hidden bool }{
+	for i, fixture := range []struct {
+		folder, name, cover string
+		hidden              bool
+	}{
 		{root, "one.mp3", "visible-a", false},
 		{root + "/public", "two.mp3", "visible-z", false},
 		{root + "/private", "read-denied.mp3", "zzz-read-secret", false},
@@ -355,12 +362,20 @@ func TestMediaAggregatesAuthorizeBeforeSummaryAndPaging(t *testing.T) {
 	} {
 		item := createReviewTrack(t, fixture.name, uint(i+1), fixture.cover)
 		item.FolderPath, item.Hidden = fixture.folder, fixture.hidden
-		if i == 1 { item.ReleaseDate = "2022" } else if i > 1 { item.ReleaseDate = "9999" }
-		if err := db.UpdateMediaItem(item); err != nil { t.Fatal(err) }
+		if i == 1 {
+			item.ReleaseDate = "2022"
+		} else if i > 1 {
+			item.ReleaseDate = "9999"
+		}
+		if err := db.UpdateMediaItem(item); err != nil {
+			t.Fatal(err)
+		}
 	}
 	unknown := createReviewTrack(t, "unknown.mp3", 8, "unknown")
 	unknown.FolderPath, unknown.AlbumName, unknown.AlbumArtist = root, "Unknown", ""
-	if err := db.UpdateMediaItem(unknown); err != nil { t.Fatal(err) }
+	if err := db.UpdateMediaItem(unknown); err != nil {
+		t.Fatal(err)
+	}
 	hidden := false
 	checked := make(map[string]bool)
 	q := db.MediaItemQuery{PathPrefix: root, Hidden: &hidden, Page: 1, PageSize: 1,
@@ -403,7 +418,9 @@ func TestMediaAggregateAccessBatchesIncludeRootFolder(t *testing.T) {
 	}
 	root := "/review-batches/a"
 	meta := &model.Meta{Path: root}
-	if err := op.CreateMeta(meta); err != nil { t.Fatal(err) }
+	if err := op.CreateMeta(meta); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = op.DeleteMetaById(meta.ID) })
 	user := &model.User{BasePath: root, Role: model.GENERAL}
 	items := make([]model.MediaItem, 0, 302)
@@ -414,7 +431,9 @@ func TestMediaAggregateAccessBatchesIncludeRootFolder(t *testing.T) {
 	items = append(items,
 		model.MediaItem{MediaType: model.MediaTypeMusic, FolderPath: "/review-batches", FileName: "a", IsFolder: true, AlbumName: "Album", AlbumArtist: "Artist"},
 		model.MediaItem{MediaType: model.MediaTypeMusic, FolderPath: root + "2", FileName: "outside.mp3", AlbumName: "Outside", AlbumArtist: "Denied"})
-	if err := database.Create(&items).Error; err != nil { t.Fatal(err) }
+	if err := database.Create(&items).Error; err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	q := db.MediaItemQuery{PathPrefix: root, Page: 1, PageSize: 1,
 		CanAccess: func(item *model.MediaItem) bool { calls++; return CanUserAccessItem(user, item) }}
