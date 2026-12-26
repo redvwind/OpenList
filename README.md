@@ -2,6 +2,8 @@
 
 本仓库由独立维护者基于 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 开发。上游发布包、镜像和构建状态只代表上游。要使用这里的功能，请从本分支构建，先阅读 [分支功能、部署与升级说明](docs/FORK.md)。
 
+想从找片、转存一路走到配字幕和播放，请看[个人媒体库端到端使用教程](docs/USAGE.md)。
+
 ## 支持范围（截至 PR #29）
 
 - 可用 Emby 客户端连接 `/@emby` 或 `/@mediabrowser`，浏览电影、电视剧、动漫和综艺，按标签筛选，选择电影版本、音轨和字幕。
