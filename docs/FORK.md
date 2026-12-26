@@ -1,11 +1,11 @@
 # OpenList 独立分支指南
 
-本指南对应合并 PR #33 后的 `f300ba0`，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `b3061d8`。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
+本指南对应合并 PR #35 并同步上游后的状态，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `4df9d8d`（2026-12-26 合并上游 6 个提交）。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
 
 ```bash
-git log --first-parent --oneline b3061d8..HEAD
-git diff --stat b3061d8..HEAD
-git diff b3061d8..HEAD
+git log --first-parent --oneline 4df9d8d..HEAD
+git diff --stat 4df9d8d..HEAD
+git diff 4df9d8d..HEAD
 ```
 
 搭建自动化个人媒体库的完整流程见[使用教程](USAGE.md)。
@@ -22,6 +22,8 @@ git diff b3061d8..HEAD
 | #26–#27 | 播放直链预取、夸克 Open 独立内容哈希 |
 | #28–#29 | 转存完整性与范围读取校验、回填并发保护、快照并发构建与字幕批量查询 |
 | #30–#33 | 文档对齐与分类器统一、剧集/版本构建器合并与大文件拆分、50k 基准与名称排序优化、图标溯源与干净安装冒烟及安全复核准备 |
+| #34–#35 | 分支指南基线对齐、端到端使用教程（USAGE.md） |
+| 上游同步 2026-12-26 | 合并上游 `b3061d8..4df9d8d` 共 6 个提交：net 临时容量压力不再误报 416、189pc 批量任务部分失败按错误处理、wopan 初始化时刷新过期令牌、smb/local 复制保留修改时间、rclone v1.76.1 与 bleve v2.6.4 依赖升级 |
 
 ## 部署与升级
 
