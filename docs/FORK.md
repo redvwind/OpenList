@@ -1,6 +1,6 @@
 # OpenList 独立分支指南
 
-本指南对应合并 PR #29 后的 `a161f49`，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `b3061d8`。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
+本指南对应合并 PR #33 后的 `f300ba0`，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `b3061d8`。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
 
 ```bash
 git log --first-parent --oneline b3061d8..HEAD
@@ -19,6 +19,7 @@ git diff b3061d8..HEAD
 | #23–#25 | 字幕仓库与探测状态、TMDB 类型优先与标题匹配下限 |
 | #26–#27 | 播放直链预取、夸克 Open 独立内容哈希 |
 | #28–#29 | 转存完整性与范围读取校验、回填并发保护、快照并发构建与字幕批量查询 |
+| #30–#33 | 文档对齐与分类器统一、剧集/版本构建器合并与大文件拆分、50k 基准与名称排序优化、图标溯源与干净安装冒烟及安全复核准备 |
 
 ## 部署与升级
 
