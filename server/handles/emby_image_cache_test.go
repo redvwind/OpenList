@@ -184,3 +184,19 @@ func TestEmbyImageAuthUserAccess(t *testing.T) {
 		t.Fatalf("out-of-path status = %d, want 404", w.Code)
 	}
 }
+
+func resetEmbyImageCache() {
+	embyImageCache.mu.Lock()
+	defer embyImageCache.mu.Unlock()
+	embyImageCache.generation++
+	embyImageCache.order = nil
+	embyImageCache.next = 0
+	embyImageCache.items = map[uint]embyImageCacheEntry{}
+	embyImageCache.index = nil
+	embyImageCache.indexBuilt = time.Time{}
+	embyImageCache.missing = map[string]time.Time{}
+	embyImageCache.version = ""
+	embyImageCache.versionChecked = time.Time{}
+	embyImageCache.guest = nil
+	embyImageCache.guestChecked = time.Time{}
+}

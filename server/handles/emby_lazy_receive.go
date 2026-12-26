@@ -167,7 +167,7 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 		// 目标已存在且可用：直接使用，不再 receive。
 		existing, existingErr := deps.getExisting(ctx, dstPath)
 		if existingErr == nil && lazyReceiveFileReady(existing, -1) {
-			log.Debugf("[emby-lazy-receive] reuse existing share_code=%s file=%q dst=%s", shareCode, fileName, dstPath)
+			log.Debug("[emby-lazy-receive] reuse existing")
 			return dstPath, nil
 		}
 
@@ -179,7 +179,7 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 			return "", fmt.Errorf("lazy receive: source %q is not a file", rawPath)
 		}
 		if existingErr == nil && lazyReceiveFileReady(existing, srcObj.GetSize()) {
-			log.Debugf("[emby-lazy-receive] reuse existing share_code=%s file=%q dst=%s", shareCode, fileName, dstPath)
+			log.Debug("[emby-lazy-receive] reuse existing")
 			return dstPath, nil
 		}
 		srcID := srcObj.GetID()
@@ -188,10 +188,9 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 		}
 
 		start := time.Now()
-		log.Infof("[emby-lazy-receive] start share_code=%s file=%q dst=%s", shareCode, fileName, dstPath)
+		log.Info("[emby-lazy-receive] start")
 		fail := func(err error) (string, error) {
-			log.Warnf("[emby-lazy-receive] failed share_code=%s file=%q dst=%s cost=%s err=%v",
-				shareCode, fileName, dstPath, time.Since(start).Round(time.Millisecond), err)
+			log.Warnf("[emby-lazy-receive] failed cost=%s", time.Since(start).Round(time.Millisecond))
 			return "", err
 		}
 
@@ -209,8 +208,7 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 		if err := waitForLazyReceiveFile(ctx, dstPath, srcObj.GetSize(), deps); err != nil {
 			return fail(err)
 		}
-		log.Infof("[emby-lazy-receive] success share_code=%s file=%q dst=%s cost=%s",
-			shareCode, fileName, dstPath, time.Since(start).Round(time.Millisecond))
+		log.Infof("[emby-lazy-receive] success cost=%s", time.Since(start).Round(time.Millisecond))
 		return dstPath, nil
 	})
 }

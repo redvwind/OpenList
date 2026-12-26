@@ -3,6 +3,7 @@ package model
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
@@ -52,4 +53,9 @@ type MediaSubtitleState struct {
 func SubtitlePathHash(videoPath string) string {
 	sum := sha256.Sum256([]byte(utils.FixAndCleanPath(videoPath)))
 	return hex.EncodeToString(sum[:])
+}
+
+// SubtitleExt normalizes a subtitle extension with or without its leading dot.
+func SubtitleExt(ext string) string {
+	return strings.ToLower(strings.TrimPrefix(ext, "."))
 }

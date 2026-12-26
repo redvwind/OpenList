@@ -77,7 +77,7 @@ func matchExternalSubtitles(videoName string, entries []string) []externalSubtit
 	}
 	out := make([]externalSubtitle, 0, 4)
 	for _, name := range entries {
-		ext := strings.ToLower(strings.TrimPrefix(stdpath.Ext(name), "."))
+		ext := model.SubtitleExt(stdpath.Ext(name))
 		if !externalSubtitleExts[ext] {
 			continue
 		}
@@ -275,14 +275,7 @@ var probeExternalSubtitles = func(ctx context.Context, videoRawPath string) ([]e
 	return matchExternalSubtitles(stdpath.Base(videoRawPath), names), nil
 }
 
-// discoverExternalSubtitles 探测外挂字幕并写入进程级缓存；失败时静默返回 nil。
-// 详情/播放路径调用此函数；列表路径通过 cachedExternalSubtitles 只读复用。
-func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
-	subs, _ := discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
-	return subs
-}
-
-// discoverExternalSubtitlesWithProbe 与 discoverExternalSubtitles 相同，并额外返回
+// discoverExternalSubtitlesWithProbe 缓存目录外挂字幕并返回
 // 本次是否成功完成了目录探测。探测失败（权限不足、目录暂时不可用等）时 subs 为
 // nil 但 probed=false；调用方据此避免把"Failed"误记成"没有字幕"。
 func discoverExternalSubtitlesWithProbe(ctx context.Context, videoRawPath string) ([]externalSubtitle, bool) {
@@ -332,7 +325,7 @@ func loadSubtitleBatch(paths []string, withStates bool) *subtitleBatch {
 	for _, row := range rows {
 		batch.tracks[row.PathHash] = append(batch.tracks[row.PathHash], externalSubtitle{
 			FileName:     row.FileName,
-			Ext:          strings.ToLower(strings.TrimPrefix(row.Ext, ".")),
+			Ext:          model.SubtitleExt(row.Ext),
 			Language:     row.Language,
 			DisplayTitle: subtitleDisplayTitle(row.Language, row.FileName),
 			Warehouse:    true,
@@ -349,7 +342,7 @@ func loadSubtitleBatch(paths []string, withStates bool) *subtitleBatch {
 // subtitleDedupKey 区分语言+扩展名槽位；语言按小写比较，与 parseSubtitleLanguage
 // 的产物（chi/cht/eng/jpn/kor/und）兼容。
 func subtitleDedupKey(sub externalSubtitle) string {
-	return strings.ToLower(strings.TrimSpace(sub.Ext)) + "\x00" + strings.ToLower(strings.TrimSpace(sub.Language))
+	return strings.TrimSpace(model.SubtitleExt(sub.Ext)) + "\x00" + strings.ToLower(strings.TrimSpace(sub.Language))
 }
 
 // mergeExternalSubtitles 把仓库条目排在前面、目录外挂排在后面。仓库中已存在的
@@ -403,12 +396,6 @@ func (batch *subtitleBatch) resolve(ctx context.Context, videoRawPath string) su
 		existing:    batch.states[hash],
 		probed:      probed,
 	}
-}
-
-// combinedExternalSubtitles 仓库优先、外挂兜底的完整列表；仅返回字幕，适合只关心
-// MediaStreams 构造的调用点。
-func combinedExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
-	return resolveExternalSubtitles(ctx, videoRawPath).subs
 }
 
 // computeSubtitleState 由媒体轨道与探测结果推断持久化状态：

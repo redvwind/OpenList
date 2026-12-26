@@ -104,10 +104,6 @@ func (a embyQualityScore) compare(b embyQualityScore) int {
 	return 0
 }
 
-func (a embyQualityScore) betterThan(b embyQualityScore) bool {
-	return a.compare(b) > 0
-}
-
 // embyMovieVersionDetails 取电影条目实际用于播放的 media_info、文件名和大小。
 // 文件夹型电影优先使用首集（正片）的信息，与 movieItem/playTarget 的规则一致。
 func embyMovieVersionDetails(it *model.MediaItem) (mediaInfo, fileName string, size int64) {

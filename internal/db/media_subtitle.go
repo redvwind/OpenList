@@ -21,7 +21,7 @@ func UpsertMediaSubtitle(sub *model.MediaSubtitle) error {
 	if sub.PathHash == "" {
 		sub.PathHash = model.SubtitlePathHash(sub.VideoPath)
 	}
-	sub.Ext = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(sub.Ext, ".")))
+	sub.Ext = strings.TrimSpace(model.SubtitleExt(sub.Ext))
 	sub.Language = strings.ToLower(strings.TrimSpace(sub.Language))
 	return db.Transaction(func(tx *gorm.DB) error {
 		err := tx.Clauses(clause.OnConflict{
@@ -33,19 +33,6 @@ func UpsertMediaSubtitle(sub *model.MediaSubtitle) error {
 		}
 		return upsertMediaSubtitleState(tx, &model.MediaSubtitleState{PathHash: sub.PathHash, VideoPath: sub.VideoPath, State: "external", Source: "warehouse", CheckedAt: time.Now()})
 	})
-}
-
-// ListMediaSubtitlesByPath 列出某视频的全部字幕条目（含正文），已按 language、ext 升序。
-// 一般只在确需正文的审计/导出场景使用；播放列表构造应使用元数据版本，避免无谓载入。
-func ListMediaSubtitlesByPath(videoPath string) ([]model.MediaSubtitle, error) {
-	if videoPath == "" {
-		return nil, nil
-	}
-	var list []model.MediaSubtitle
-	err := db.Where("path_hash = ?", model.SubtitlePathHash(videoPath)).
-		Order("language asc, ext asc").
-		Find(&list).Error
-	return list, err
 }
 
 // ListMediaSubtitleMetaByPath 列出某视频的字幕元数据（不含正文，播放列表构造用）。
@@ -90,7 +77,7 @@ func MediaSubtitleStatesByHashes(hashes []string) (map[string]model.MediaSubtitl
 // GetMediaSubtitleContent 取单条字幕的正文，仅供播放接口按需读取。
 func GetMediaSubtitleContent(videoPath, language, ext string) ([]byte, error) {
 	var sub model.MediaSubtitle
-	ext = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ext, ".")))
+	ext = strings.TrimSpace(model.SubtitleExt(ext))
 	language = strings.ToLower(strings.TrimSpace(language))
 	err := db.Select("content").
 		Where("path_hash = ? AND language = ? AND ext = ?",
@@ -105,7 +92,7 @@ func GetMediaSubtitleContent(videoPath, language, ext string) ([]byte, error) {
 // DeleteMediaSubtitle 删除某视频、某语言的一条字幕（按扩展名区分）。
 func DeleteMediaSubtitle(videoPath, language, ext string) error {
 	hash := model.SubtitlePathHash(videoPath)
-	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	ext = model.SubtitleExt(strings.TrimSpace(ext))
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("path_hash = ? AND language = ? AND ext = ?", hash, strings.ToLower(strings.TrimSpace(language)), ext).Delete(&model.MediaSubtitle{}).Error; err != nil {
 			return err

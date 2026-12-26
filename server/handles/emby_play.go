@@ -3,7 +3,6 @@ package handles
 import (
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -372,16 +371,15 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 		return
 	} else if allowAnon {
 		// 部分 Emby 客户端（如 Yamby）的封面 URL 不带 token，只能允许匿名访问。
-		// 访客启用时按访客身份做权限过滤；访客被禁用时退化为 tag 能力校验：
-		// 图片 URL 携带的 tag 是封面内容的哈希，只有拿到过条目数据的客户端
-		// 才知道正确 tag，校验通过才放行，避免把全库封面暴露给未登录用户。
+		// 访客启用时按访客权限过滤；否则只检查非空 tag 是否匹配。
+		// 允许省略 tag，因此不能依靠它保护图片隐私。
 		guest := embyImageGuest()
 		if guest != nil && !guest.Disabled {
 			user = guest
 		} else {
 			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
 			// Primary URL 请求。此时返回 401 会被部分客户端当成鉴权
-			// 失败反复重试（实测同一条目 32 次）；无图应返回 404。
+			// 失败反复重试；无图应返回 404。
 			// 有图但无 tag 时放行：真实 Emby 的 tag 只是缓存标识，
 			// 部分客户端（如网易爆米花详情头图/Backdrop）拼图片 URL
 			// 时不带 tag 也不带 token，要求 tag 会导致详情页无图；
@@ -1019,18 +1017,4 @@ func embyRefreshItem(c *gin.Context, id string) {
 
 func common_ApiBase(c *gin.Context) string {
 	return strings.TrimSuffix(common.GetApiUrl(c.Request.Context()), "/")
-}
-
-// embyBodyJSON 便于调试时输出请求体
-func embyBodyJSON(c *gin.Context) string {
-	raw, _ := c.GetRawData()
-	if len(raw) == 0 {
-		return ""
-	}
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return string(raw)
-	}
-	b, _ := json.Marshal(v)
-	return string(b)
 }

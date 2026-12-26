@@ -1,90 +1,80 @@
-# OpenList Fork 改动说明
+# OpenList 独立分支指南
 
-本文档说明本 fork 相对上游 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的全部改动，面向社区用户与开发者。内容基于仓库代码与 `git log` 核实，不包含任何个人部署信息（域名、IP、账号、Cookie、Token 或真实分享码）。
+本指南对应合并 PR #29 后的 `a161f49`，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `b3061d8`。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
 
-## 总览
+```bash
+git log --first-parent --oneline b3061d8..HEAD
+git diff --stat b3061d8..HEAD
+git diff b3061d8..HEAD
+```
 
-- **上游基点**：`b3061d8`（`chore(deps): update go toolchain directive to v1.27.4 (#3377)`，2026-12-08）。
-- **差异规模**：以 `git diff b3061d8..HEAD` 复核为 **35 个文件，+6269 / -472**（截至合并 PR #11 的 `ab59f90`）。
-- **定位**：面向云盘媒体库场景的 OpenList 分支，重点增强 **Emby 兼容层**（四库拆分、自动标签、多版本、外挂字幕、播放直链加速、媒体信息持久化）、**115/夸克分享转存**、**115 种子秒传** 与 **115 分享 lazy receive**。
-- **改动阶段**：
-  1. **前期工作（2026-12-13）**：`a00431f` 新增手动触发的本地构建工作流，为 115 秒传修复提供构建通道。
-  2. **后续 PR #3–#11**：集中在 Emby 兼容层、分享转存、种子秒传与 115 Share 按需转存。
+| 版本阶段 | 主要变化 |
+| --- | --- |
+| `a00431f`、PR #3–#4 | 手动构建工作流、Emby 认证和播放兼容、媒体信息持久化、115 与夸克分享转存 |
+| #5–#9 | 四库与标签、电影多版本、可播版本优先、目标目录校验、任务轮询和大文件种子秒传 |
+| #10–#12 | 115 分享按需转存、列表外挂字幕缓存、分支文档 |
+| #13–#15 | 真人秀归类、扫描提取 TMDB ID、媒体库封面图标、登录 SessionInfo |
+| #16–#20 | 图片重定向、同域代理、无图 404、按 ID 取图及可见性缓存 |
+| #21–#22 | 浏览快照、Fields 裁剪、gzip、匿名图片兼容省略 tag |
+| #23–#25 | 字幕仓库与探测状态、TMDB 类型优先与标题匹配下限 |
+| #26–#27 | 播放直链预取、夸克 Open 独立内容哈希 |
+| #28–#29 | 转存完整性与范围读取校验、回填并发保护、快照并发构建与字幕批量查询 |
 
-### 改动阶段与提交
+## 部署与升级
 
-| 阶段 | 提交 / PR | 主题 |
+### 从干净检出构建
+
+`go.mod` 声明 `go 1.26.10`，指定工具链 `go1.27.4`。可直接准备 Go 1.27.4、Git、tar 及构建所需的本机编译工具。`public/public.go` 在编译时嵌入 `public/dist`。干净检出只有占位说明，直接 `go build` 得到的程序没有 Web 管理界面。
+
+从 [OpenList 前端项目](https://github.com/OpenListTeam/OpenList-Frontend/releases) 选择兼容版本的标准 `openlist-frontend-dist-v*.tar.gz`，核对来源和校验值，将下载的包命名为 `frontend.tar.gz`。也可以按所选前端版本的说明自行构建，将产物目录的**内容**复制到 `public/dist/`，跳过解压步骤。确认 `index.html` 没有多套一层目录。更新前端后需要重新编译后端。
+
+```bash
+mkdir -p public/dist
+tar -xzf frontend.tar.gz -C public/dist
+test -s public/dist/index.html && go build -o openlist .
+```
+
+### 先备份，再启动
+
+1. 升级已有实例时，先停止所有写入该数据库的实例。保留旧程序和对应前端，备份整个数据目录（含 `config.json`、默认 SQLite `data.db` 及伴随文件）、外置配置和挂载相关持久化文件。外部数据库需另做一致性备份。限制备份访问权限，先验证可恢复性。
+2. 在固定工作目录执行 `./openlist server --data ./data`。相对路径基于工作目录，容器需持久挂载数据目录。默认 HTTP 端口为 `5244`。启动时 GORM 自动迁移媒体字段及 `MediaSubtitle`、`MediaSubtitleState` 等表，数据库用户需要相应权限。迁移失败时先检查日志和表结构，避免反复启动。
+3. 首次在受控网络完成管理端初始化，妥善保存并更新初始凭据。按需添加存储，启用 `media_enabled`、`media_emby_enabled`（上游两项均默认 `false`），开启视频库并添加扫描路径，运行扫描；需要刮削时配置 TMDB 密钥。用有权限的普通用户连接 `/@emby` 或 `/@mediabrowser`，检查库、图片、字幕与播放。两个入口均提供兼容 API，没有 Emby Web 界面。部分新增管理操作需直接调用 API。
+4. 回滚时停止新实例，将升级前的数据目录、外部数据库及配置按同一备份时间点恢复，配套换回旧程序和前端。核对文件权限、挂载和数据库连接后启动，检查登录、条目数量、播放进度及原有字幕。仅替换程序无法撤销数据库迁移。
+
+### TLS 与反向代理
+
+- 对外启用 HTTPS，限制管理 API 和源站访问。转发两个 API 前缀、查询参数、认证头、Host、原始协议、Range 和 User-Agent，保留 302 与 206 响应。避免在访问日志中记录敏感查询串或请求体，避免跨用户共享缓存认证响应。
+- 8 MiB 字幕编码为 Base64 后约 10.67 MiB，另有 JSON 开销。可为字幕上传单独设置 12 MiB 或更大的请求体上限，并检查每层代理。为慢速上传预留写入时间；115 等待落盘可达 60 秒，夸克轮询等待约 300 秒，读取及上游超时还需覆盖分页和网络耗时。
+- 若使用同域图片路径，先配置独立的 `/img/` 回源规则，见下文图片策略。
+
+### 本分支新增设置
+
+通过管理端保存设置后，以下五项在后续相关请求中读取，无需重启。直接改库可能绕过设置缓存。更换二进制、前端或启动配置需重新启动服务。
+
+| 设置 | 默认 | 生效范围与刷新 |
 | --- | --- | --- |
-| 前期 | `a00431f` | `ci: add local build workflow for the 115 rapid-upload fixes` |
-| PR #3 | `0c58c48`（含 `52ad862`…`d1ddf51`） | Emby 安全设置与兼容性修复（认证 scheme、封面/背景图、文件夹型电影、115 直链缓存、媒体信息持久化、逐集 media_info、外挂字幕、默认中文字幕、Resume QueryResult 等） |
-| PR #4 | `2376dc8` / `e732c02` | 管理员 `POST /api/admin/share/save`，115/夸克分享转存 |
-| PR #5 | `66c38cb` / `bb57ddc` | Emby 四库拆分与自动标签 |
-| PR #6 | `f3bab5e` / `268978c` | 电影多版本分组与最高画质默认 |
-| PR #7 | `3adfbfe` / `ed2ee54` | share/save 目标路径与轮询修复 |
-| PR #8 | `9e10523` | 种子秒传支持大文件与 115 上传信息初始化 |
-| PR #9 | `08bae21` / `9ddd3c1` | 可播容器优先（ISO 排后）、默认音轨跟随文件标记 |
-| PR #10 | `1ae4606` / `9ca3473` | 115 分享播放时 lazy receive |
-| PR #11 | `ab59f90` / `1c4f137` | 外挂字幕进程级缓存，列表只读缓存 |
-
-## 文件级差异表
-
-| 文件 | 改动性质 | 所属功能 |
-| --- | --- | --- |
-| `.github/workflows/custom-build.yml` | 新增 | 前期工作：手动触发的 linux-amd64 本地构建工作流 |
-| `drivers/115/seed_rapid.go` | 修改 | 种子秒传：调用 `UploadAvailable()` 初始化 115 上传信息 |
-| `drivers/115/share_save.go` | 新增 | 115 原生 `share/receive` 转存接口 |
-| `drivers/115_open/driver.go` | 修改 | 115 Open 直链进程级缓存、TTL 与克隆保留过期时间 |
-| `drivers/115_open/link_cache_test.go` | 新增 | 直链缓存单元测试 |
-| `drivers/115_open/rapid_save.go` | 新增 | 115 Open 基于 SHA1 的秒传初始化与 SignCheck |
-| `drivers/quark_uc/share_save.go` | 新增 | 夸克/UC 分享原生转存与任务轮询 |
-| `drivers/quark_uc/share_save_test.go` | 新增 | 夸克转存轮询与空目标校验测试 |
-| `drivers/quark_open/types.go`、`drivers/quark_open/util.go`、`drivers/quark_open/types_test.go`、`pkg/utils/hash.go` | 修改/新增 | 夸克 Open `content_hash` 探针：以独立哈希类型 `quark_content_hash` 在列表透出供比对，绝不作 SHA1 秒传复用；刷新令牌日志脱敏（不再明文记录新旧 token） |
-| `internal/bootstrap/data/setting.go` | 修改 | 新增图片代理、Emby 安全、lazy receive 与 115 ops 挂载设置项 |
-| `internal/conf/const.go` | 修改 | 新增设置项常量 |
-| `internal/db/media.go` | 修改 | 重扫保留 media_info / 语言地区 / 手动标签与逐集 media_info |
-| `internal/db/media_item_upsert_test.go` | 修改 | 逐集 media_info 保留测试 |
-| `internal/media/scraper/tmdb.go` | 修改 | TMDB 背景图、原始语言/地区/语言列表、按 TMDB ID 回填、日志密钥脱敏 |
-| `internal/media/scraper/tmdb_metadata_test.go` | 新增 | TMDB 元数据解析与脱敏测试 |
-| `internal/model/media.go` | 修改 | `MediaItem` 增加 Backdrop / MediaInfo / 语言地区 / ManualTags；`EpisodeInfo` 增加 MediaInfo |
-| `server/handles/emby.go` | 修改 | 双 Authorization scheme、安全设置、图片/字幕路由、过滤器与 `/Genres` 分面 |
-| `server/handles/emby_backdrop_test.go` | 新增 | 背景图、图片代理重写与图片输出测试 |
-| `server/handles/emby_browse.go` | 修改 | 四库拆分、标签/类型/年份过滤、分面接口、Resume QueryResult、图片 tag 匿名校验 |
-| `server/handles/emby_four_libraries_test.go` | 新增 | 四库归类与隔离测试 |
-| `server/handles/emby_lazy_receive.go` | 新增 | 115 Share 播放前按需转存（lazy receive） |
-| `server/handles/emby_lazy_receive_test.go` | 新增 | lazy receive 路径、去重与失败重试测试 |
-| `server/handles/emby_mediainfo.go` | 新增 | `media_info` 解析、MediaStreams 生成、默认音轨选择 |
-| `server/handles/emby_mediainfo_test.go` | 新增 | 媒体信息与默认音轨测试 |
-| `server/handles/emby_play.go` | 修改 | CDN 302 直达、多版本 MediaSources、文件夹型电影、外挂字幕、默认音轨、图片代理 |
-| `server/handles/emby_subtitle.go` | 新增 | 外挂字幕发现/匹配/输出、默认中文字幕、进程级缓存 |
-| `server/handles/emby_subtitle_test.go` | 新增 | 外挂字幕与缓存测试 |
-| `internal/model/media_subtitle.go`、`internal/db/media_subtitle.go` | 新增 | 服务端字幕仓库（按视频路径哈希存字幕正文）与字幕状态持久化（unknown/embedded/external/none + 来源 + checked_at）；只读分享挂载无法写同目录字幕时，仓库字幕作为外挂轨出现在 PlaybackInfo 并由服务端出流 |
-| `server/handles/media_subtitle_admin.go` | 新增 | 管理员字幕仓库接口：`POST /api/admin/media/subtitle`（上传/覆盖）、`/subtitle/delete`、`GET /subtitle/list`、`POST /subtitle/state`、`GET /subtitle/states` |
-| `server/handles/emby_tags.go` | 新增 | 自动标签推导（地区、原语言、音轨、字幕、年代、画质、原声、手动标签） |
-| `server/handles/emby_user_test.go` | 修改 | 安全设置、认证 scheme、用户 DTO 测试 |
-| `server/handles/emby_versions.go` | 新增 | 电影多版本分组、可播容器优先与画质排序、版本标签 |
-| `server/handles/emby_versions_test.go` | 新增 | 多版本分组与排序测试 |
-| `server/handles/media.go` | 修改 | 管理端可编辑字段（Backdrop/MediaInfo/语言/标签）、长度校验、TMDB 元数据回填接口 |
-| `server/handles/share_save.go` | 新增 | 管理端分享转存（115 原生优先 + SHA1 秒传回退；夸克原生转存） |
-| `server/handles/share_save_test.go` | 新增 | 目标路径挂载校验测试 |
-| `server/handles/torrent.go` | 修改 | 种子内容改用 Range 读取的 streamer，支持大文件与 SignCheck 窗口 |
-| `server/router.go` | 修改 | 注册 `POST /api/admin/share/save` 与 `POST /api/admin/media/scrape/backfill` |
+| `media_image_proxy_base` | 空字符串 | 新图片请求按原地址返回；设置后改写 TMDB 图片重定向。客户端或代理已有缓存需刷新或等待过期 |
+| `media_emby_hide_public_users` | `false` | 开启后两个入口的 `/Users/Public` 返回空列表，刷新登录页后手工输入用户名 |
+| `media_emby_disable_admin_login` | `false` | 开启后两入口拒绝管理员登录及设备令牌、应用密钥认证，不影响 OpenList 管理登录。重新认证可验证 |
+| `media_lazy_receive_base` | `/115/_Inbox/lazy-receive` | 下次分享取流使用新的 VFS 落盘根目录，旧文件不会搬迁 |
+| `media_115_ops_mount` | `/115-ops` | 后续 115 原生转存和按需转存使用此 Cookie 挂载。确保已加载并可写，修改后重新发起操作 |
 
 ## Emby 兼容层
 
 ### 四库拆分
 
-视频媒体库按扫描路径 basename 归类为四个独立 Emby 库：
+视频条目分属以下四个独立 Emby 库。
 
 - **电影**（`movies`）
 - **电视剧**（`tvshows`）
 - **动漫（含剧场版）**（`tvshows`）
 - **综艺**（`tvshows`）
 
-归类关键字支持中英文（如 `Movies/电影`、`TV/电视剧`、`Anime/动漫/番剧`、`Variety/综艺`）；无法从路径识别时回落到条目的 `VideoType` 或文件夹/单文件规则。条目 Genre 含精确标签 `真人秀` 或 `Reality`（英文不区分大小写）时，优先归入综艺库，覆盖扫描路径映射（电影/剧集均适用）。同名剧集在不同库中彼此隔离，不会合并。动漫库中的电影条目同样归入动漫库。
+先匹配扫描路径的末级目录名，再尝试扫描路径名称。归类关键字支持中英文（如 `Movies/电影`、`TV/电视剧`、`Anime/动漫/番剧`、`Variety/综艺`）；无法从路径识别时回落到条目的 `VideoType` 或文件夹/单文件规则。条目 Genre 含精确标签 `真人秀` 或 `Reality`（英文不区分大小写）时，优先归入综艺库，覆盖扫描路径映射（电影/剧集均适用）。同名剧集在不同库中彼此隔离，不会合并。动漫库中的电影条目同样归入动漫库。
 
 ### 自动标签与过滤
 
-标签由条目元数据、`media_info` 与外挂字幕实时推导，不持久化，修改刮削字段或字幕文件后立即生效：
+标签由条目元数据、`media_info` 与外挂字幕推导，不单独持久化，列表受快照和目录字幕缓存影响：
 
 - **地区标签**：由 `origin_countries` 推导 `中国大陆`、`港台`、`日本`、`韩国`、`欧美`。
 - **原语言标签**：`原语言：<语言名>`。
@@ -112,6 +102,22 @@
 - 字幕接口：`/Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}`。
 - **进程级字幕缓存**：按视频路径缓存外挂字幕发现结果（含空结果负缓存，默认 TTL 30 分钟）；列表路径只读缓存，详情/播放路径探测后回填，避免列表逐条列目录。
 
+### 服务端字幕仓库
+
+只读分享也能配字幕。管理员将字幕正文写入数据库，客户端在详情和 `PlaybackInfo` 中看到外挂轨，播放时通过上面的字幕接口按需取正文。批量构建媒体源时只查元数据和状态。下表的 POST 都使用 `application/json`，GET 使用查询参数，均需管理员权限。
+
+| 方法与路径 | 参数与结果 |
+| --- | --- |
+| `POST /api/admin/media/subtitle` | 必填 `video_path`、`file_name`、`content_base64`，可选 `language`、`source`。标准 Base64 字符串，无 data URI 前缀，解码后 1 字节至 **8 MiB**，编码长度也有限制。返回 `path_hash`、`language`、`ext`、`size` |
+| `GET /api/admin/media/subtitle/list` | 必填 `video_path`，返回该视频全部仓库字幕元数据，不含正文，无分页 |
+| `POST /api/admin/media/subtitle/delete` | 必填 `video_path`、`language`、`ext`，使用列表返回的语言码和扩展名。返回 `deleted`，不表示一定曾有匹配记录 |
+| `POST /api/admin/media/subtitle/state` | 必填 `video_path`、`state`，可选 `source`。手工更新状态和 `checked_at`，不上传字幕 |
+| `GET /api/admin/media/subtitle/states` | 可选 `state` 过滤，`limit` 默认 50、最大 500，`offset` 默认 0、负值按 0。按 ID 降序返回 `total` 与 `list` |
+
+**身份与移动**　`video_path` 是实际视频文件的完整 VFS 路径（文件夹电影和剧集应指向具体文件）。清理路径后计算 SHA-256，以 `(path_hash, language, ext)` 唯一定位字幕。扩展名小写且不含点，支持 `srt/ass/ssa/vtt/sub`。上传优先规范化显式语言，否则从文件名推断，无法识别时用 `und`。同一语言和扩展名会覆盖，其他组合可并存；文件名和来源不参与去重。仓库轨排在目录外挂前，同组合只保留第一条。移动或重命名导致路径哈希变化时，旧字幕与状态留在旧键下，重扫不会随文件迁移。保留原字幕文件，在新路径重新上传并核对，再按旧路径清理旧字幕。复用旧路径可能命中旧记录。
+
+**状态生命周期**　每个路径只有一条状态。上传在同一事务写入 `external`、来源 `warehouse`；删除后即使还有其他字幕也重置为 `unknown`，等待再次探测。详情或播放探测优先记 `external`（仓库优先于 `sidecar`），其次为仅内嵌的 `embedded`。确认无外挂且有可解析的 `media_info`、无内嵌字幕才记 `none`，证据不足为 `unknown`。仓库或状态读取失败、目录探测失败且无外挂结果时保留原状态。状态或来源改变时更新，二者未变且距 `checked_at` 不足 24 小时则跳过写入。手工设置可被后续探测更新。列表不会逐项探测，缓存标签可能滞后。
+
 ### 默认音轨
 
 `media_info` 中保留文件轨道的 `disposition.default` 标记（`is_default`），`DefaultAudioStreamIndex` 与音频流 `IsDefault` 跟随文件默认轨；无 default 标记时回落到第一条音轨，不按客户端语言偏好强行选轨。
@@ -123,42 +129,37 @@
 - 管理端可编辑 `media_info`（上限 64KB）、`backdrop`（上限 12MB）、`episodes`（上限 2MB）。
 - 详情/播放路径统一用 `media_info` 填充 `Size`、`Bitrate`、`RunTimeTicks` 与 `MediaStreams`。
 
-### Moonfin / Yamby 兼容
+### 图片访问与缓存
 
-- 图片接口支持匿名访问时按图片 tag 校验（封面/背景图内容哈希，常量时间比较），访客禁用时避免暴露全库图片。
-- 详情与 `PlaybackInfo` 返回 `MediaSources`（多版本时为多源）。
-- `DirectStreamUrl` 与字幕 `DeliveryUrl` 使用相对路径。
-- 同时接受 `Authorization: Emby ...` 与 `Authorization: MediaBrowser ...` 两种 scheme，并支持从 `Authorization` 回退读取设备信息。
-- `/Users/{id}/Items/Resume` 返回标准 `QueryResult` 对象（`Items` / `TotalRecordCount` / `StartIndex`）。
-- 支持 `backdrop` 背景图与 TMDB 图片代理重写设置 `media_image_proxy_base`（仅重写 `image.tmdb.org` 的图片地址并保留路径与查询参数）。
+- `mv-`、`so-`、`ep-` 内部 ID 可按条目 ID 单行取图。数字 ID、GUID、剧集、季、专辑和艺人等通过轻量索引解析候选，按媒体类型和可见性选择条目。条目与索引 TTL 为 5 分钟，不存在的 ID 负缓存 2 分钟，约每 5 秒按请求检查条目数量及最大更新时间，变化时失效。权限结果按用户 ID、基础路径和角色隔离。变更权限后应考虑缓存窗口。
+- 可匿名取图的路由优先使用已认证用户，其次使用启用的访客。**访客禁用或不可用时仍可能匿名取图**。在此分支中，有图时省略或留空 `tag` 可以访问，提供非空错误 `tag` 返回 401；条目图片带 tag 校验失败时会尝试强制刷新后再判定。缺失图片返回 404，缺图响应可缓存 120 秒。背景图缺失时先回退封面。`tag` 不能保护私有图片，需要时在入口增加访问控制。
+- 远程图片用 302 重定向。`media_image_proxy_base` 只改写 `image.tmdb.org` 并保留路径和查询串。若设为 `/img`，须先让同域反向代理或 CDN 将 `/img/t/p/...` 去掉 `/img` 后回源至 `https://image.tmdb.org/t/p/...`，设置正确的上游 Host 和 TLS 服务器名。OpenList 不提供该代理路由。也可以使用完整的镜像根地址。
+- Views 使用嵌入的电影、电视剧、动漫、综艺和音乐 PNG 图标。**素材来源待补**：`server/handles/assets/lib-*.png` 的原作者、出处、许可证和署名要求尚未核实，分发前需补齐证明或替换为已获授权的素材。
 
-### 115 直链缓存与 302 直达 CDN
+### 浏览与客户端兼容
+
+- `/@emby` 和 `/@mediabrowser` 共用处理器。支持 `Emby` 与 `MediaBrowser` 两种 Authorization scheme。登录结果包含 `User`、`SessionInfo`、`AccessToken` 和 `ServerId`，会话中提供设备、客户端版本和播放能力。Resume 返回 `Items`、`TotalRecordCount` 与 `StartIndex`。取流与字幕地址使用相对路径。
+- 进程内快照按用户 ID、基础路径和角色隔离，最多 16 个范围，TTL 5 分钟。同范围并发请求复用构建。约每 2 秒按请求检查条目、扫描路径及媒体开关指纹。进度或收藏写入后刷新用户数据并清除相关子项缓存。
+- 列表未传 `Fields` 时保留原响应。指定后按需裁剪 `Overview`、`Path`、`Tags`、`Genres`、`ProviderIds` 和 `MediaSources` 等字段，保留核心标识和用户数据。客户端接受 gzip 时，符合条件的 GET 成功 JSON 响应达到 1024 字节才压缩，图片、取流、字幕、下载、重定向及已编码响应跳过。
+
+### 播放预取、115 直链缓存与 302 重定向
 
 - 115 Open 驱动按 `pickcode + User-Agent` 缓存直链（TTL 25 分钟），并设置 `Expiration` 让上层链接缓存命中；克隆缓存条目时保留剩余过期时间。
 - Emby 取流时优先直接 302 到网盘 CDN 直链，跳过签名 `/d/` 中转；解析失败时回落到签名直链。
+
+- 打开详情或请求 `PlaybackInfo` 时，后台预取默认或 `MediaSourceId` 指定版本的直链。跳过音乐、原盘镜像、115 Share 和需代理的存储。按路径和 User-Agent 去重 20 分钟，失败后短暂去重 2 分钟，同时最多保留 4 个任务，启动间隔至少 1.1 秒。队列满时放弃预取，实际播放仍可正常请求直链。
 
 ### 文件夹型电影
 
 文件夹型电影条目（`FileName` 为文件夹名、视频在 `episodes[0]`）在播放与版本信息中解析到内部视频文件，避免拿文件夹路径取直链。
 
-### TMDB 刮削增强
+### TMDB 扫描、匹配与回填
 
-- 刮削详情新增 `backdrop_path`、`original_language`、`origin_country` / `production_countries`、`spoken_languages`，并做普通话（`cmn`）/粤语（`yue`）归一化。
-- 新增按 TMDB ID 回填接口 `POST /api/admin/media/scrape/backfill`（可指定 `media_type`、`item_id`，不访问存储，仅补空字段）。
-- 日志中的 TMDB `api_key` 统一脱敏为 `***`。
-- 文件夹/文件名带 `{tmdb-123}`、`(TMDB-123)`、`[tmdbid=123]` 等标注时，扫描即解析为 `external_id=tmdb:123` 并去掉标题中的 ID 后缀；刮削按 ID 直达详情，不走标题搜索、不读 NFO（零额外存储请求）。存量未刮削条目在刮削时同样补解析，无需重扫。
-- Emby Views 媒体库卡片下发专用图标封面（电影场记板/电视剧电视/动漫星星/综艺麦克风/音乐音符，内嵌 PNG），图片接口按库 ID 返回图标。
+1. 仅当外部 ID 为空时，扫描器先检查文件名，再由近到远检查父目录名，提取 `{tmdb-123}`、`(TMDB-123)`、`[tmdbid=123]` 等标记，清理标题并写入 `external_id=tmdb:123`。已有条目在刮削时也可补解析。有效 ID 直达详情，无需读取 NFO；已知类型使用对应详情端点，未知时先试电影，失败再试电视。
+2. 按标题搜索优先用 `VideoType` 的 `movie` 或 `tv` 选择 `/search/movie` 或 `/search/tv`，未知时才按文件名中的季、集、SxxExx 等信号判断。搜索设置 `include_adult=false`。每次只评估前 10 条候选，排除明确的非影视类型。取本地化标题与原名中的最佳相似度，低于 **0.30** 直接淘汰，降级重试同样适用。剩余候选按标题 50%、年份 30%、评分 20% 选优，年份或评分无法单独越过相似度下限。
+3. 配置 TMDB 密钥后，管理员可调用 `POST /api/admin/media/scrape/backfill`，可选 JSON 字段 `media_type`（默认 `video`）或 `item_id`。批量时筛选有有效 TMDB ID 且缺字段的记录，单项须已有有效 ID。返回的 `queued` 是排队数，后台逐条请求 TMDB 详情，不扫描存储。仅补请求前后均为空的 `original_language`、`origin_countries`、`spoken_languages` 和 `backdrop`，避免覆盖并发编辑。检查日志与条目确认结果；任务在进程内执行，重启中断后可重新提交。
 
-## 安全设置
-
-| 设置项 | 默认 | 说明 |
-| --- | --- | --- |
-| `media_emby_hide_public_users` | `false` | 开启后 Emby `/Users/Public` 返回空列表，客户端需手动输入用户名密码登录 |
-| `media_emby_disable_admin_login` | `false` | 开启后禁止 `admin` 账号通过 Emby 认证（登录接口、设备令牌与应用密钥），不影响 OpenList 管理端登录 |
-
-两项均只影响 `/@emby`，默认关闭。
-
-## share / save
+## 分享转存
 
 管理员接口：`POST /api/admin/share/save`。
 
@@ -171,12 +172,14 @@
 | `password` | 提取码/访问码；留空时从链接查询参数读取（115 为 `password`，夸克为 `pwd`） |
 | `target_path` | 目标目录 VFS 路径；115 必须位于 `/115` 或配置的 115 ops 挂载下，夸克必须位于 `/quark` 下 |
 
-行为：
+### 挂载与完整性检查
 
-- **115**：优先通过 `media_115_ops_mount`（默认 `/115-ops`）的 115 Cloud cookie 挂载调用原生 `share/receive`（整分享转存，零流量、无二次校验）；原生转存不可用时回退递归 SHA1 秒传（`115_open` 的 `RapidSave`，遇到状态 6/7/8 时按 `SignCheck` 范围从分享直链 Range 读取内容计算 SHA1 后重试）。已部分转存成功时不回退，避免重复。
-- **夸克**：走原生转存链路 `share token -> share detail -> save -> poll task`（轮询间隔 2 秒，最多 150 次，任务状态 `2` 成功、`3` 失败）。
-- 目标路径解析会排除缓存中的 `Temp` 占位对象，确保拿到真实目录 ID；空目标 ID 直接报错，绝不静默落到默认目录。
-- 响应：115 返回 `saved` 与 `failed` 列表；夸克返回 `saved` 名称列表。
+先创建可写的目标目录。服务端排除临时占位对象，要求真实目录 ID。对于 115，原生操作用 `media_115_ops_mount`（默认 `/115-ops`，115 Cloud Cookie 驱动），秒传回退固定使用 `/115`（115 Open）。两者应指向同一网盘并能访问同一目标目录。夸克需要在 `/quark` 挂载已登录的 Quark/UC 驱动，使用夸克分享服务。
+
+- **115** 分页读取根目录名称后优先整分享 `share/receive`。原生失败且没有已报告的成功项时，递归尝试 SHA1 秒传，必要时按 SignCheck 请求范围校验内容。已报告部分成功时不重复转存。检查 `saved` 和 `failed` 两个列表，后者也可能包含原生失败原因。原生成功返回的是按分享名称生成的目标路径，未逐文件验证落盘。
+- **夸克** 每页最多 100 项，核对分页总数一致、根条目 ID 非空且唯一，收齐后才提交。同步结果或异步任务成功后还要校验保存数量或返回的不同根 ID 数量与预期相符。任务每 2 秒轮询一次，最多 150 次，状态 2 表示完成，3 表示失败。成功返回 `saved` 名称列表。
+- 夸克总数缺失或变化、分页异常、重复 ID、缺少完成证据、数量不符、非终态缺任务 ID 或轮询超时等返回 `IncompleteShareSaveError`（`share save incomplete`）。校验范围为分享根条目。结果不确定时可能已有文件写入，先核对目标目录再重试。
+- 夸克 Open 列表中的 `content_hash` 仅作为独立的 `quark_content_hash` 供比对，不当作 SHA1 秒传依据。
 
 ## 种子秒传修复
 
@@ -191,7 +194,7 @@
 
 ## lazy receive（115 分享按需转存）
 
-当 Emby 播放目标位于 115 Share 挂载（`115 Share` 驱动）时，分享直链会返回 `50029`。本 fork 在取流前执行 lazy receive：
+当 Emby 播放目标位于 115 Share 挂载（`115 Share` 驱动）时，分享直链可能返回 `50029`。本 fork 在取流前执行 lazy receive：
 
 1. 构造确定性落盘路径：`<media_lazy_receive_base>/<shareCode>/<相对分享挂载的路径>`，默认根目录 `/115/_Inbox/lazy-receive`。
 2. 若目标已存在且可用则直接复用，不再转存。
@@ -205,52 +208,6 @@
 - 转存或落盘失败直接返回明确错误，不回落到分享直链。
 - 需要：115 Open 挂载（默认落盘根位于 `/115` 下）、已登录的 115 Cloud cookie 挂载、可用的 115 Share 挂载。
 
-设置项：
-
-| 设置项 | 默认 | 说明 |
-| --- | --- | --- |
-| `media_lazy_receive_base` | `/115/_Inbox/lazy-receive` | lazy receive 落盘根目录（VFS 路径，位于 115 Open 挂载下） |
-| `media_115_ops_mount` | `/115-ops` | 115 cookie 挂载路径，用于原生转存与 SHA1 秒传 |
-
-## 架构
-
-- **后端**：Go + Gin，OpenList 驱动/存储抽象与 VFS 位于 `internal/`、`drivers/`，媒体库扫描/刮削位于 `internal/media/`，Emby 兼容层位于 `server/handles/emby*.go`，路由注册在 `server/router.go`。
-- **Emby API**：挂载在 `/@emby`，由 `EmbyAPI` 分发；媒体库数据来自本地媒体数据库，播放时通过 OpenList VFS 解析存储与直链。
-- **媒体库数据**：GORM 持久化 `MediaItem`（含 `media_info`、语言/地区、手动标签、逐集信息）与用户播放进度。
-- **转存/播放链路**：
-  - 115 Open 挂载：直链缓存 → 302 CDN。
-  - 115 cookie 挂载：原生 `share/receive`（share/save 与 lazy receive 共用，路径由 `media_115_ops_mount` 配置）。
-  - 115 Share 挂载：仅列目录；Emby 取流前 lazy receive 到 115 Open 挂载。
-  - 夸克挂载：原生分享转存。
-
-## 快速开始
-
-1. 构建：
-
-   ```bash
-   go build -o openlist .
-   ```
-
-2. 启动后开启媒体库与 Emby：
-
-   - 设置 `media_enabled = true`
-   - 设置 `media_emby_enabled = true`
-   - 客户端接入地址：`http://<host>:<port>/@emby`
-
-3. 配置媒体扫描路径（`Movies/电影`、`TV/电视剧`、`Anime/动漫`、`Variety/综艺` 等），执行扫描与刮削；可选配置 TMDB API Key。
-
-4. 如需分享转存或 lazy receive：
-
-   - 添加 115 Open 挂载（如 `/115`）。
-   - 添加 115 Cloud cookie 挂载（默认路径 `/115-ops`，可通过 `media_115_ops_mount` 修改）。
-   - 添加 115 Share 挂载；必要时调整 `media_lazy_receive_base`（默认 `/115/_Inbox/lazy-receive`）。
-   - 夸克转存需添加 `/quark` 挂载。
-
-5. 可选设置：
-
-   - `media_image_proxy_base`：TMDB 图片代理根地址（如 `https://img.example.com`）。
-   - `media_emby_hide_public_users` / `media_emby_disable_admin_login`。
-
 ## 已知限制
 
 - **ISO 原盘不可直接播放**：ISO/IMG 等原盘镜像无法通过 HTTP 直链在常见 Emby 客户端播放，需要 REMUX 为可播容器；版本排序中 ISO 会排在所有可播版本之后。
@@ -259,13 +216,6 @@
 - **不读取 NFO**：元数据依赖 TMDB 刮削与本地媒体库字段，不解析 NFO。
 - 字幕缓存与 lazy receive singleflight 为进程内状态，多实例部署不共享。
 - 115 秒传/分享转存依赖网盘接口行为，可能随服务端调整而变化。
-
-## 路线图
-
-- 剧集/单集多版本分组。
-- 外挂字幕缓存失效与手动刷新能力。
-- lazy receive 缓存目录清理策略。
-- 更多播放器兼容性回归测试与自动化验证。
 
 ## 致谢
 

@@ -393,3 +393,25 @@ func TestLibraryCoverIcons(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyVideoLibrary(t *testing.T) {
+	paths := map[uint]string{0: embyLibVariety, 1: embyLibAnime}
+	for _, tc := range []struct {
+		name         string
+		item         *model.MediaItem
+		cached, want string
+	}{
+		{"nil", nil, "", embyLibTV},
+		{"reality overrides cache", &model.MediaItem{Genre: "Drama,REALITY", ScanPathID: 1}, embyLibMovie, embyLibVariety},
+		{"reality overrides path", &model.MediaItem{Genre: "真人秀", ScanPathID: 1}, "", embyLibVariety},
+		{"cached", &model.MediaItem{ScanPathID: 1}, embyLibTV, embyLibTV},
+		{"path overrides type", &model.MediaItem{ScanPathID: 1, VideoType: "movie", Genre: "Unreality"}, "", embyLibAnime},
+		{"type overrides folder", &model.MediaItem{ScanPathID: 2, VideoType: "movie", IsFolder: true}, "", embyLibMovie},
+		{"folder", &model.MediaItem{IsFolder: true}, "", embyLibTV},
+		{"file", &model.MediaItem{}, "", embyLibMovie},
+	} {
+		if got := classifyVideoLibrary(tc.item, tc.cached, paths); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

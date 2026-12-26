@@ -211,27 +211,33 @@ type embyLibrary struct {
 }
 
 func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
+	if l == nil || it == nil {
+		return classifyVideoLibrary(it, "", nil)
+	}
+	return classifyVideoLibrary(it, l.itemLibraries[it.ID], l.scanPathLibraries)
+}
+
+// classifyVideoLibrary keeps browse and image indexes in the same library.
+func classifyVideoLibrary(it *model.MediaItem, cached string, paths map[uint]string) string {
 	if it == nil {
 		return embyLibTV
 	}
 	if isRealityGenreItem(it) {
 		return embyLibVariety
 	}
-	if l != nil {
-		if lib, ok := l.itemLibraries[it.ID]; ok && lib != "" {
+	if cached != "" {
+		return cached
+	}
+	if it.ScanPathID != 0 {
+		if lib := paths[it.ScanPathID]; lib != "" {
 			return lib
-		}
-		if it.ScanPathID != 0 {
-			if lib, ok := l.scanPathLibraries[it.ScanPathID]; ok && lib != "" {
-				return lib
-			}
 		}
 	}
 	return fallbackVideoLibrary(it)
 }
 
 // externalSubtitlesFor 只读进程级外挂字幕缓存；列表路径未命中时不探测目录，
-// 由详情/播放路径的 discoverExternalSubtitles 探测并回填。
+// 由详情/播放路径的 discoverExternalSubtitlesWithProbe 探测并回填。
 func (l *embyLibrary) externalSubtitlesFor(rawPath string) []externalSubtitle {
 	if rawPath == "" {
 		return nil
@@ -287,17 +293,7 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 	}
 	for i := range l.videos {
 		it := &l.videos[i]
-		lib := ""
-		if isRealityGenreItem(it) {
-			lib = embyLibVariety
-		}
-		if lib == "" && it.ScanPathID != 0 {
-			lib = l.scanPathLibraries[it.ScanPathID]
-		}
-		if lib == "" {
-			lib = fallbackVideoLibrary(it)
-		}
-		l.itemLibraries[it.ID] = lib
+		l.itemLibraries[it.ID] = classifyVideoLibrary(it, "", l.scanPathLibraries)
 	}
 	ids := make([]uint, 0, len(l.videos)+len(l.music))
 	for _, it := range l.videos {
