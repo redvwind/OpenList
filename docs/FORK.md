@@ -22,6 +22,18 @@ git diff b3061d8..HEAD
 
 ## 部署与升级
 
+### 快速检查干净安装
+
+在仓库根目录准备 Bash、Git、tar、Python 3、Go 工具链及构建依赖，然后执行
+
+    scripts/smoke_clean_install.sh
+
+脚本用 git archive HEAD 导出当前提交，工作区未提交的修改和本地前端产物不会进入构建。干净检出仅含 public/dist 占位说明，启动需要 index.html，因此脚本只在临时副本补一个最小页面，再用 go build -tags=jsoniter 构建。此检查不覆盖管理界面。正式部署请按下节安装前端。
+
+脚本使用临时数据目录和回环空闲端口，等待 /ping。普通首次启动默认等待安装向导，脚本通过 OPENLIST_ADMIN_PASSWORD 设置一次性随机密码，从临时启动日志读取后登录管理 API，开启媒体库和 Emby，检查 /@emby/System/Info/Public、Emby 登录及认证后的 Views。空库允许返回零项。结束时停止进程并清理临时文件。若沙箱禁止本地套接字，脚本报告 FAIL 并返回非零状态，需在可监听回环地址的机器上重跑。
+
+发布前请阅读[封面来源与许可](ASSETS.md)和[安全复核清单](SECURITY-REVIEW.md)。
+
 ### 从干净检出构建
 
 `go.mod` 声明 `go 1.26.10`，指定工具链 `go1.27.4`。可直接准备 Go 1.27.4、Git、tar 及构建所需的本机编译工具。`public/public.go` 在编译时嵌入 `public/dist`。干净检出只有占位说明，直接 `go build` 得到的程序没有 Web 管理界面。
