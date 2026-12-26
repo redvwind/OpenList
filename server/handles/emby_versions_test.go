@@ -226,3 +226,7 @@ func TestEmbyPlaybackInfoMultiVersionOrderAndSelection(t *testing.T) {
 		t.Fatalf("single-version source = %+v, want id %q", resp.MediaSources, singlePublicID)
 	}
 }
+
+func (a embyQualityScore) betterThan(b embyQualityScore) bool {
+	return a.compare(b) > 0
+}

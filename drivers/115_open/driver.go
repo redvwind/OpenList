@@ -33,7 +33,7 @@ type Open115 struct {
 	parentPath string
 	// linkCache 缓存 DownURL 结果，key 为 pickcode + "\x00" + User-Agent。
 	// 播放器会在短时间对同一文件重复请求直链，缓存可避免每次都触发
-	// 限速等待和 1.2–2s 的 DownURL 请求。
+	// 限速等待和 DownURL 请求。
 	linkCache sync.Map
 }
 

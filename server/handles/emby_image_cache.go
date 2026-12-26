@@ -16,8 +16,7 @@ import (
 
 // Emby 图片接口的进程内缓存。
 //
-// 旧实现每次图片请求都 loadEmbyLibrary 全库加载（3000+ 条约 1.5s/次，
-// 列表页几十张图并发时把源站堵死）。这里改为：
+// 图片请求无需加载整个媒体库。
 //   - mv-/so-/ep- 内部 ID 按条目 ID 单行查 DB（轻量列投影）；
 //   - 外部数字 ID/GUID（hash 不可逆）与 sr-/sn-/al-/ar- 聚合 key
 //     走进程内索引，索引只用轻量列懒构建一次并缓存；
@@ -26,8 +25,7 @@ import (
 //   - 失效：条目总数+最大 updated_at 指纹节流检查，扫描新增、
 //     刮削/编辑更新、删除都会触发整缓存失效；另有 TTL 兜底。
 //
-// 缓存只存条目级信息与候选 ID 列表，权限判断每请求逐候选做，
-// 不把某个用户的可见结果缓存给另一个用户。
+// 缓存条目信息与候选 ID 列表，按用户范围隔离可见性判断结果。
 const (
 	embyImageItemTTL       = 5 * time.Minute
 	embyImageNegativeTTL   = 2 * time.Minute
@@ -69,23 +67,6 @@ type embyImageCacheState struct {
 var embyImageCache = &embyImageCacheState{
 	items:   map[uint]embyImageCacheEntry{},
 	missing: map[string]time.Time{},
-}
-
-// resetEmbyImageCache 清空图片缓存（测试与指纹失效共用）。
-func resetEmbyImageCache() {
-	embyImageCache.mu.Lock()
-	defer embyImageCache.mu.Unlock()
-	embyImageCache.generation++
-	embyImageCache.order = nil
-	embyImageCache.next = 0
-	embyImageCache.items = map[uint]embyImageCacheEntry{}
-	embyImageCache.index = nil
-	embyImageCache.indexBuilt = time.Time{}
-	embyImageCache.missing = map[string]time.Time{}
-	embyImageCache.version = ""
-	embyImageCache.versionChecked = time.Time{}
-	embyImageCache.guest = nil
-	embyImageCache.guestChecked = time.Time{}
 }
 
 // embyImageGuest 返回访客用户（30 秒缓存），nil 表示访客不存在/查询失败。
@@ -292,17 +273,7 @@ func buildEmbyImageIndex() map[string][]uint {
 		if it.MediaType != model.MediaTypeVideo {
 			continue
 		}
-		l := ""
-		if isRealityGenreItem(it) {
-			l = embyLibVariety
-		}
-		if l == "" && it.ScanPathID != 0 {
-			l = lib.scanPathLibraries[it.ScanPathID]
-		}
-		if l == "" {
-			l = fallbackVideoLibrary(it)
-		}
-		lib.itemLibraries[it.ID] = l
+		lib.itemLibraries[it.ID] = classifyVideoLibrary(it, "", lib.scanPathLibraries)
 	}
 
 	index := map[string][]uint{}

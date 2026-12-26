@@ -44,7 +44,7 @@ func UploadMediaSubtitle(c *gin.Context) {
 		return
 	}
 	fileName := strings.TrimSpace(req.FileName)
-	ext := strings.ToLower(strings.TrimPrefix(stdpath.Ext(fileName), "."))
+	ext := model.SubtitleExt(stdpath.Ext(fileName))
 	if ext == "" || !externalSubtitleExts[ext] {
 		common.ErrorResp(c, fmt.Errorf("invalid subtitle extension, file_name is required"), 400)
 		return
@@ -121,7 +121,7 @@ func DeleteMediaSubtitle(c *gin.Context) {
 		common.ErrorResp(c, fmt.Errorf("language is required"), 400)
 		return
 	}
-	ext := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(req.Ext, ".")))
+	ext := strings.TrimSpace(model.SubtitleExt(req.Ext))
 	if ext == "" || !externalSubtitleExts[ext] {
 		common.ErrorResp(c, fmt.Errorf("invalid subtitle extension"), 400)
 		return

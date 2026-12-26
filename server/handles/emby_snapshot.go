@@ -17,15 +17,12 @@ import (
 
 // Emby 媒体库快照缓存。
 //
-// 旧实现每个浏览请求都 loadEmbyLibrary 全库加载并重建索引：
-// 5773 条时 Views/列表/Latest/详情各约 1.8 秒，Counts 约 2.7 秒，
-// 客户端并发十几个请求首屏要等 30 秒。快照把条目、剧集/季/集索引、
-// 电影多版本分组、ID 反查表、子项 DTO 列表在进程内缓存一份，
-// 请求只做过滤/排序/分页与 JSON 序列化。
+// 快照复用媒体条目、剧集索引、多版本分组、ID 反查表和子项列表，
+// 避免并发浏览请求反复加载全库。过滤、排序和分页在请求时执行。
 //
 // 失效：条目总数+最大 updated_at 指纹节流检查（扫描/刮削/编辑/删除
 // 都会改变），扫描路径与媒体开关一并进指纹；用户数据（进度/收藏）
-// 写入时主动失效该用户快照；TTL 兜底。快照按用户可见范围隔离
+// 写入时刷新用户数据并清除子项缓存；TTL 兜底。快照按用户可见范围隔离
 // （用户 ID+base_path+角色），不把一个用户的可见结果给另一个用户。
 // 快照构建 singleflight：同一用户范围只构建一份，其余请求等待复用。
 const (
@@ -217,16 +214,6 @@ func refreshEmbySnapshotUserData(user *model.User, d *model.MediaUserData) {
 	lib.userData[[2]uint{d.ItemID, uint(d.EpisodeIndex)}] = &cp
 	lib.childrenCache = nil
 	lib.mu.Unlock()
-}
-
-// resetEmbySnapshots 清空快照（测试用）。
-func resetEmbySnapshots() {
-	embySnapshots.mu.Lock()
-	embySnapshots.invalidateLocked()
-	embySnapshots.version = ""
-	embySnapshots.versionChecked = time.Time{}
-	embySnapshots.dbPtr = nil
-	embySnapshots.mu.Unlock()
 }
 
 // prebuildIndexes 构建期一次性算好全部索引，避免请求期懒加载竞态与重复计算：

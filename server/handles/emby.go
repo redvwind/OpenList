@@ -1437,14 +1437,6 @@ func embyIntQuery(c *gin.Context, key string) int {
 	return v
 }
 
-func embyJson(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
 func embyHash(s string) string {
 	sum := sha1.Sum([]byte(s))
 	return hex.EncodeToString(sum[:6])

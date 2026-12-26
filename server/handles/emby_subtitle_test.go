@@ -457,3 +457,24 @@ func TestEmbySubtitleStreamLyricsUnchanged(t *testing.T) {
 		t.Fatalf("lyrics status=%d body=%s", w.Code, w.Body.String())
 	}
 }
+
+func discoverExternalSubtitles(ctx context.Context, videoRawPath string) []externalSubtitle {
+	subs, _ := discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
+	return subs
+}
+
+func TestSubtitleSlotIdentity(t *testing.T) {
+	warehouse := externalSubtitle{Language: "CHI", Ext: ".SRT", FileName: "warehouse.srt"}
+	sidecars := []externalSubtitle{{Language: "chi", Ext: "srt"}, {Language: "chi", Ext: "ass"}, {Language: "eng", Ext: "srt"}}
+	got := mergeExternalSubtitles([]externalSubtitle{warehouse}, sidecars)
+	if len(got) != 3 || got[0].FileName != warehouse.FileName || got[1].Ext != "ass" || got[2].Language != "eng" {
+		t.Fatalf("unexpected slots: %+v", got)
+	}
+}
+
+func TestSubtitleFilenameExtension(t *testing.T) {
+	subs := matchExternalSubtitles("film.mkv", []string{"film.SRT", "film. srt", "film.srt "})
+	if len(subs) != 1 || subs[0].FileName != "film.SRT" || subs[0].Ext != "srt" {
+		t.Fatalf("unexpected matches: %+v", subs)
+	}
+}

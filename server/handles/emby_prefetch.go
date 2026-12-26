@@ -19,7 +19,7 @@ import (
 
 // 起播预取：用户打开详情页 / 请求 PlaybackInfo 时，后台预取默认版本的
 // 网盘直链进驱动缓存（115 Open 按 pickcode+UA 缓存 25 分钟），点播放时
-// embyStream 直接命中缓存 302，省掉 1.2–2s 的 DownURL 请求。
+// embyStream 直接命中缓存 302，省掉 DownURL 请求。
 //
 // 约束（避免把预取变成批量请求网盘）：
 //   - 只预取默认版本（多版本排序第一名，或客户端指定的 MediaSourceId）；

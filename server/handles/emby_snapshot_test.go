@@ -172,3 +172,12 @@ func TestEmbySnapshotEvictsOneScopeAtCapacity(t *testing.T) {
 		}
 	}
 }
+
+func resetEmbySnapshots() {
+	embySnapshots.mu.Lock()
+	embySnapshots.invalidateLocked()
+	embySnapshots.version = ""
+	embySnapshots.versionChecked = time.Time{}
+	embySnapshots.dbPtr = nil
+	embySnapshots.mu.Unlock()
+}

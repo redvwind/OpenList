@@ -20,8 +20,8 @@ func TestMediaSubtitleWarehouseRoundTrip(t *testing.T) {
 		PathHash:  model.SubtitlePathHash(videoPath),
 		VideoPath: videoPath,
 		FileName:  "film.zh.srt",
-		Ext:       "srt",
-		Language:  "chi",
+		Ext:       ".SRT",
+		Language:  " CHI ",
 		Source:    "assrt",
 		Content:   []byte("old"),
 		Size:      3,
@@ -59,7 +59,7 @@ func TestMediaSubtitleWarehouseRoundTrip(t *testing.T) {
 		t.Fatalf("meta query unexpectedly loaded content (%d bytes)", len(meta[0].Content))
 	}
 
-	content, err := GetMediaSubtitleContent(videoPath, "chi", "srt")
+	content, err := GetMediaSubtitleContent(videoPath, "CHI", ".Srt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestMediaSubtitleWarehouseRoundTrip(t *testing.T) {
 		t.Fatalf("full list = %+v, err = %v", full, err)
 	}
 
-	if err := DeleteMediaSubtitle(videoPath, "chi", "srt"); err != nil {
+	if err := DeleteMediaSubtitle(videoPath, "CHI", " .SRT "); err != nil {
 		t.Fatal(err)
 	}
 	content, err = GetMediaSubtitleContent(videoPath, "chi", "srt")
@@ -218,4 +218,15 @@ func TestMediaSubtitleStateLimit(t *testing.T) {
 			t.Fatalf("limit=%d rows=%d total=%d err=%v", limit, len(list), total, err)
 		}
 	}
+}
+
+func ListMediaSubtitlesByPath(videoPath string) ([]model.MediaSubtitle, error) {
+	if videoPath == "" {
+		return nil, nil
+	}
+	var list []model.MediaSubtitle
+	err := db.Where("path_hash = ?", model.SubtitlePathHash(videoPath)).
+		Order("language asc, ext asc").
+		Find(&list).Error
+	return list, err
 }
