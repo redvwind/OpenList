@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	stdpath "path"
-	"strings"
 	"sync"
 	"time"
 
@@ -53,25 +52,8 @@ var (
 	}
 )
 
-// embyDefaultPlayTarget 返回详情/PlaybackInfo 中客户端默认会播放的版本目标：
-// 多版本电影取排序第一名（指定 MediaSourceId 时该版本置顶），其余即 target 本身。
-func embyDefaultPlayTarget(lib *embyLibrary, id string, target *embyPlayTarget, requestedSourceID string) *embyPlayTarget {
-	if lib != nil && target != nil && target.Episode == nil &&
-		target.Item != nil && target.Item.MediaType != model.MediaTypeMusic &&
-		strings.HasPrefix(lib.origID(id), "mv-") {
-		if versions := lib.moviePlayVersions(target.Item.ID); len(versions) > 0 {
-			ordered := orderEmbyPlayVersions(lib, versions, requestedSourceID)
-			if len(ordered) > 0 && ordered[0].Target != nil {
-				return ordered[0].Target
-			}
-		}
-	}
-	return target
-}
-
 // embyPrefetchDefaultLink 异步预取默认版本直链；任何不适合预取的情况直接跳过。
-func embyPrefetchDefaultLink(c *gin.Context, lib *embyLibrary, id string, target *embyPlayTarget, requestedSourceID string) {
-	def := embyDefaultPlayTarget(lib, id, target, requestedSourceID)
+func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget) {
 	if def == nil || def.Item == nil || def.RawPath == "" {
 		return
 	}

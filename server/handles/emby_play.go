@@ -1,9 +1,6 @@
 package handles
 
 import (
-	"crypto/subtle"
-	"encoding/base64"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,21 +8,15 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	share115 "github.com/OpenListTeam/OpenList/v4/drivers/115_share"
-	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/media"
-	"github.com/OpenListTeam/OpenList/v4/internal/media/imgmime"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
-	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
-	log "github.com/sirupsen/logrus"
-	"gorm.io/gorm"
 )
 
 // embyPlayTarget 播放目标（条目或某一集）
@@ -59,25 +50,14 @@ func playTargetForMovieItem(it *model.MediaItem, progressItemID uint) *embyPlayT
 	if it == nil {
 		return nil
 	}
-	rawPath, name := MediaItemFilePath(it), it.FileName
-	mediaInfo := it.MediaInfo
-	// 文件夹型电影条目：FileName 是文件夹名，真正的视频文件在
-	// episodes[0]，直接拿文件夹路径去取直链会 500
-	if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
-		rawPath = MediaEpisodeFilePath(it, &eps[0])
-		name = eps[0].FileName
-		// 文件夹型电影若在首集上已有 media_info，优先使用集的
-		if eps[0].MediaInfo != "" {
-			mediaInfo = eps[0].MediaInfo
-		}
-	}
+	file := embyMovieVersionDetails(it)
 	if progressItemID == 0 {
 		progressItemID = it.ID
 	}
 	return &embyPlayTarget{
-		Item: it, RawPath: rawPath, Container: embyExt(name),
-		Size: it.FileSize, Name: name, Duration: it.Duration,
-		MediaInfo: mediaInfo, ItemID: progressItemID,
+		Item: it, RawPath: file.path(it), Container: embyExt(file.name),
+		Size: file.size, Name: file.name, Duration: it.Duration,
+		MediaInfo: file.mediaInfo, ItemID: progressItemID,
 	}
 }
 
@@ -135,10 +115,10 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		embyNotFound(c)
 		return
 	}
-	requestedSourceID := embyRequestedMediaSourceID(c)
-	sources := buildEmbySourcesForID(c, lib, id, target, requestedSourceID, true)
+	playback := lib.resolvePlayback(id, target, embyRequestedMediaSourceID(c))
+	sources := playback.sources(c, id, true)
 	// 后台预取默认版本直链，点播放时直接命中驱动缓存
-	embyPrefetchDefaultLink(c, lib, id, target, requestedSourceID)
+	embyPrefetchDefaultLink(c, playback.defaultTarget)
 	if len(sources) == 0 {
 		embyNotFound(c)
 		return
@@ -171,44 +151,32 @@ func embyRequestedMediaSourceID(c *gin.Context) string {
 	return ""
 }
 
-// buildEmbySourcesForID 构造条目的全部媒体源：多版本电影按画质降序返回所有版本，
-// 单版本条目/剧集/歌曲保持原有单源行为（ID 不变）。
-func buildEmbySourcesForID(c *gin.Context, lib *embyLibrary, id string, target *embyPlayTarget, requestedSourceID string, discoverSubs bool) []embyMediaSource {
-	if lib != nil && target != nil && target.Episode == nil &&
-		target.Item != nil && target.Item.MediaType != model.MediaTypeMusic {
-		if strings.HasPrefix(lib.origID(id), "mv-") {
-			versions := lib.moviePlayVersions(target.Item.ID)
-			if len(versions) > 0 {
-				ordered := orderEmbyPlayVersions(lib, versions, requestedSourceID)
-				// 单版本：沿用请求 ID 与原始文件名，保持原有对外 ID 与行为不变
-				if len(ordered) == 1 {
-					return []embyMediaSource{buildEmbyMediaSource(c, id, ordered[0].Target, discoverSubs)}
-				}
-				var batch *subtitleBatch
-				if discoverSubs {
-					paths := make([]string, 0, len(ordered))
-					for _, v := range ordered {
-						paths = append(paths, v.Target.RawPath)
-					}
-					batch = loadSubtitleBatch(paths, true)
-				}
-				out := make([]embyMediaSource, 0, len(ordered))
-				for _, v := range ordered {
-					// 多版本时每个版本的源 ID 用该版本条目自己的对外 ID，
-					// 客户端取流/取字幕时回传它即可定位到对应文件。
-					sourceID := v.SourceID
-					source := buildEmbyMediaSourceWithBatch(c, sourceID, v.Target, discoverSubs, batch)
-					source.ItemId = id
-					if v.Label != "" {
-						source.Name = v.Label
-					}
-					out = append(out, source)
-				}
-				return out
-			}
-		}
+func (p embyPlayback) sources(c *gin.Context, id string, discoverSubs bool) []embyMediaSource {
+	ordered := p.versions
+	// 单版本、剧集和歌曲沿用请求 ID 与原始文件名。
+	if len(ordered) <= 1 {
+		return []embyMediaSource{buildEmbyMediaSource(c, id, p.defaultTarget, discoverSubs)}
 	}
-	return []embyMediaSource{buildEmbyMediaSource(c, id, target, discoverSubs)}
+	var batch *subtitleBatch
+	if discoverSubs {
+		paths := make([]string, 0, len(ordered))
+		for _, v := range ordered {
+			paths = append(paths, v.Target.RawPath)
+		}
+		batch = loadSubtitleBatch(paths, true)
+	}
+	out := make([]embyMediaSource, 0, len(ordered))
+	for _, v := range ordered {
+		// 多版本时每个版本的源 ID 用该版本条目自己的对外 ID，
+		// 客户端取流/取字幕时回传它即可定位到对应文件。
+		source := buildEmbyMediaSourceWithBatch(c, v.SourceID, v.Target, discoverSubs, batch)
+		source.ItemId = id
+		if v.Label != "" {
+			source.Name = v.Label
+		}
+		out = append(out, source)
+	}
+	return out
 }
 
 // buildEmbyMediaSource 构造直连媒体源。discoverSubs 为 true 时额外探测
@@ -352,213 +320,6 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		}
 	}
 	c.Redirect(http.StatusFound, SignedStreamURL(c, playPath))
-}
-
-// ==================== 图片 ====================
-
-var dataURIPrefix = "data:image/"
-
-// embyImage 返回条目封面。
-//
-// 热路径不做全库加载：内部 ID 单行查 DB，外部 ID/聚合 key 走进程内
-// 索引，条目图片信息走进程内缓存（见 emby_image_cache.go）。
-func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
-	var user *model.User
-	anonTagOnly := false
-	if u, ok := embyAuth(c); ok {
-		user = u
-	} else if c.IsAborted() {
-		return
-	} else if allowAnon {
-		// 部分 Emby 客户端（如 Yamby）的封面 URL 不带 token，只能允许匿名访问。
-		// 访客启用时按访客权限过滤；否则只检查非空 tag 是否匹配。
-		// 允许省略 tag，因此不能依靠它保护图片隐私。
-		guest := embyImageGuest()
-		if guest != nil && !guest.Disabled {
-			user = guest
-		} else {
-			// 无 tag 也先定位条目：未刮削条目本无封面，客户端仍会拼
-			// Primary URL 请求。此时返回 401 会被部分客户端当成鉴权
-			// 失败反复重试；无图应返回 404。
-			// 有图但无 tag 时放行：真实 Emby 的 tag 只是缓存标识，
-			// 部分客户端（如网易爆米花详情头图/Backdrop）拼图片 URL
-			// 时不带 tag 也不带 token，要求 tag 会导致详情页无图；
-			// 带了错误 tag 仍拒绝，避免把 tag 校验完全取消。
-			anonTagOnly = true
-			user = &model.User{BasePath: "/"}
-		}
-	} else {
-		embyUnauthorized(c)
-		return
-	}
-	embyImageCacheEnsureFresh()
-	orig, candidates := embyImageResolveCandidates(id)
-	if isEmbyVideoLibraryID(orig) || orig == embyLibMusic {
-		// 媒体库卡片封面：专用图标（Views 已下发对应 ImageTags）
-		if anonTagOnly && c.Query("tag") != "" && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
-			embyUnauthorized(c)
-			return
-		}
-		serveLibraryCover(c, orig)
-		return
-	}
-	// 候选逐个做权限判断，取第一个可访问条目（与旧全库加载的
-	// 代表条目选择一致）；类型不符的直查 ID（如 mv- 指向音乐条目）跳过。
-	wantType := model.MediaType("")
-	switch {
-	case strings.HasPrefix(orig, "mv-"), strings.HasPrefix(orig, "ep-"),
-		strings.HasPrefix(orig, "sr-"), strings.HasPrefix(orig, "sn-"):
-		wantType = model.MediaTypeVideo
-	case strings.HasPrefix(orig, "so-"), strings.HasPrefix(orig, "al-"),
-		strings.HasPrefix(orig, "ar-"):
-		wantType = model.MediaTypeMusic
-	}
-	pick := func(force bool) *model.MediaItem {
-		for _, itemID := range candidates {
-			item := embyImageItemByID(itemID, force)
-			if item == nil {
-				continue
-			}
-			if wantType != "" && item.MediaType != wantType {
-				continue
-			}
-			if !embyImageCanAccess(user, item) {
-				continue
-			}
-			return item
-		}
-		return nil
-	}
-	mediaItem := pick(false)
-	if mediaItem == nil {
-		c.Status(404)
-		return
-	}
-	if anonTagOnly {
-		wantTag := func(item *model.MediaItem) string {
-			if strings.EqualFold(embyImageTypeFromSegs(segs), "backdrop") {
-				return embyBackdropTag(item)
-			}
-			return embyImageTag(item)
-		}
-		status := embyAnonImageStatus(wantTag(mediaItem), c.Query("tag"))
-		if status != 0 && c.Query("tag") != "" {
-			// 刚刮削完时列表已下发新 tag、缓存可能还是旧封面：
-			// 强制单行刷新一次再判，避免把新 tag 误判 401/404。
-			if fresh := pick(true); fresh != nil {
-				mediaItem = fresh
-				status = embyAnonImageStatus(wantTag(mediaItem), c.Query("tag"))
-			}
-		}
-		switch status {
-		case 404:
-			// 无图是确定性结果：短负缓存抑制客户端在列表滚动时
-			// 对同一无封面条目反复请求；刮削完成后最多延迟 2 分钟。
-			c.Header("Cache-Control", "public, max-age=120")
-			c.Status(404)
-			return
-		case 401:
-			embyUnauthorized(c)
-			return
-		}
-	}
-	serveEmbyImage(c, mediaItem, embyImageTypeFromSegs(segs))
-}
-
-// embyAnonImageStatus 决定匿名图片请求的结果：0=放行，404=条目无图，
-// 401=有图但 tag 不正确。无图必须与鉴权失败区分，否则部分客户端会
-// 对 401 无限重试，放大列表页请求量。tag 缺失时放行：真实 Emby 的
-// tag 只是缓存标识，网易爆米花详情头图/Backdrop 请求不带 tag。
-func embyAnonImageStatus(wantTag, gotTag string) int {
-	if wantTag == "" {
-		return 404
-	}
-	if gotTag == "" {
-		return 0
-	}
-	if subtle.ConstantTimeCompare([]byte(gotTag), []byte(wantTag)) != 1 {
-		return 401
-	}
-	return 0
-}
-
-// embyImageTypeFromSegs 从 /Items/{id}/Images/{type} 路径中取图片类型，默认 Primary
-func embyImageTypeFromSegs(segs []string) string {
-	for i, s := range segs {
-		if strings.EqualFold(s, "images") && i+1 < len(segs) {
-			if t := strings.TrimSpace(segs[i+1]); t != "" {
-				return strings.ToLower(t)
-			}
-		}
-	}
-	return "primary"
-}
-
-func serveEmbyCover(c *gin.Context, item *model.MediaItem) {
-	serveEmbyImage(c, item, "primary")
-}
-
-// serveEmbyImage 输出指定类型的图片：Backdrop 优先使用 item.Backdrop，
-// 未刮削到背景图时回退封面；其他类型保持使用封面。
-func serveEmbyImage(c *gin.Context, item *model.MediaItem, imageType string) {
-	cover := strings.TrimSpace(item.Cover)
-	if strings.EqualFold(imageType, "backdrop") {
-		if backdrop := strings.TrimSpace(item.Backdrop); backdrop != "" {
-			cover = backdrop
-		}
-	}
-	if cover == "" {
-		c.Header("Cache-Control", "public, max-age=120")
-		c.Status(404)
-		return
-	}
-	if strings.HasPrefix(cover, dataURIPrefix) {
-		idx := strings.Index(cover, ";base64,")
-		if idx < 0 {
-			c.Status(404)
-			return
-		}
-		data, err := base64.StdEncoding.DecodeString(cover[idx+8:])
-		if err != nil {
-			c.Status(404)
-			return
-		}
-		// 数据库里的 data URI 声明的 MIME 不可信（历史数据可能来自内嵌标签/远端响应），
-		// 响应头只使用按魔数嗅探出的四种栅格类型，SVG/HTML 一律拒绝。
-		mime := imgmime.Sniff(data)
-		if mime == "" {
-			c.Status(404)
-			return
-		}
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Content-Disposition", `inline; filename="cover"`)
-		c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
-		c.Header("Cache-Control", "private, max-age=86400")
-		c.Data(200, mime, data)
-		return
-	}
-	if strings.HasPrefix(cover, "http://") || strings.HasPrefix(cover, "https://") {
-		// 通过重定向交给图片代理或 CDN，避免源站转发图片流量。
-		c.Redirect(302, rewriteImageProxy(cover))
-		return
-	}
-	// 本地缩略图路径
-	c.Redirect(302, SignedStreamURL(c, cover))
-}
-
-// rewriteImageProxy 按 media_image_proxy_base 设置把 image.tmdb.org 的图片
-// 重写到镜像/代理根地址并保留路径与查询参数；根地址可以是同域路径
-// （如 /img，生成相对重定向由前置 CDN 回源）或完整域名；其他地址原样返回。
-func rewriteImageProxy(raw string) string {
-	base := strings.TrimSpace(setting.GetStr(conf.MediaImageProxyBase))
-	if base == "" {
-		return raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Hostname(), "image.tmdb.org") {
-		return raw
-	}
-	return strings.TrimRight(base, "/") + u.RequestURI()
 }
 
 // ==================== 歌词 ====================
@@ -705,276 +466,6 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 		return
 	}
 	serveExternalSubtitle(c, subPath, sub)
-}
-
-// ==================== 播放会话 / 用户状态 ====================
-
-type embyPlaybackBody struct {
-	ItemId        string `json:"ItemId"`
-	ItemID        string `json:"ItemID"`
-	PositionTicks int64  `json:"PositionTicks"`
-	PlayMethod    string `json:"PlayMethod"`
-	EventName     string `json:"EventName"`
-	MediaSourceId string `json:"MediaSourceId"`
-}
-
-func (b embyPlaybackBody) itemID() string {
-	if b.ItemId != "" {
-		return b.ItemId
-	}
-	return b.ItemID
-}
-
-func embySessionPlaying(c *gin.Context, user *model.User, action string) {
-	var body embyPlaybackBody
-	_ = c.ShouldBindJSON(&body)
-	if action == "ping" {
-		c.Status(204)
-		return
-	}
-	id := body.itemID()
-	if id == "" {
-		id = c.Query("ItemId")
-	}
-	if id == "" {
-		c.Status(204)
-		return
-	}
-	stopped := action == "stopped" || action == "stop"
-	lib := loadEmbyLibrary(user)
-	target, ok := lib.playTarget(id)
-	if !ok {
-		c.Status(204)
-		return
-	}
-	position := body.PositionTicks
-	if position == 0 {
-		if v, err := strconv.ParseInt(c.DefaultQuery("PositionTicks", "0"), 10, 64); err == nil {
-			position = v
-		}
-	}
-	played := false
-	if stopped && target.Duration > 0 {
-		ratio := float64(position) / float64(embyTicks(target.Duration))
-		played = ratio >= 0.9
-	}
-	if err := applyProgress(user, target, position, played); err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	c.Status(204)
-}
-
-func embySaveProgress(c *gin.Context, user *model.User, id string, start bool) {
-	var body embyPlaybackBody
-	_ = c.ShouldBindJSON(&body)
-	lib := loadEmbyLibrary(user)
-	target, ok := lib.playTarget(id)
-	if !ok {
-		c.Status(204)
-		return
-	}
-	position := body.PositionTicks
-	if position == 0 {
-		position, _ = strconv.ParseInt(c.DefaultQuery("PositionTicks", "0"), 10, 64)
-	}
-	played := false
-	stopped := c.Request.Method == "DELETE"
-	if stopped && target.Duration > 0 {
-		played = float64(position)/float64(embyTicks(target.Duration)) >= 0.9
-	}
-	if err := applyProgress(user, target, position, played); err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	c.Status(204)
-}
-
-func embyUserDataError(c *gin.Context, err error) {
-	log.Errorf("Emby 用户数据持久化失败: %v", err)
-	c.Status(http.StatusInternalServerError)
-}
-
-func loadEmbyUserData(user *model.User, target *embyPlayTarget) (*model.MediaUserData, error) {
-	d, err := db.GetMediaUserData(user.ID, target.ItemID, target.EpisodeNo)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return &model.MediaUserData{UserID: user.ID, ItemID: target.ItemID, EpisodeIndex: target.EpisodeNo}, nil
-	}
-	return d, err
-}
-
-func saveEmbyUserData(user *model.User, d *model.MediaUserData) error {
-	if err := db.SaveMediaUserData(d); err != nil {
-		return err
-	}
-	refreshEmbySnapshotUserData(user, d)
-	return nil
-}
-
-func applyProgress(user *model.User, target *embyPlayTarget, position int64, played bool) error {
-	if user == nil || target == nil {
-		return nil
-	}
-	d, err := loadEmbyUserData(user, target)
-	if err != nil {
-		return err
-	}
-	d.PositionTicks = position
-	if played {
-		d.Played = true
-		d.PositionTicks = 0
-		d.PlayCount++
-	}
-	now := time.Now()
-	d.LastPlayedAt = &now
-	return saveEmbyUserData(user, d)
-}
-
-func embySetPlayed(c *gin.Context, user *model.User, id string, played bool) {
-	lib := loadEmbyLibrary(user)
-	id = lib.origID(id)
-	target, ok := lib.playTarget(id)
-	if !ok {
-		// 剧集/季整体标记
-		if strings.HasPrefix(id, "sr-") || strings.HasPrefix(id, "sn-") {
-			embyMarkContainerPlayed(c, user, lib, id, played)
-			return
-		}
-		embyNotFound(c)
-		return
-	}
-	d, err := loadEmbyUserData(user, target)
-	if err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	d.Played = played
-	if played {
-		d.PositionTicks = 0
-		d.PlayCount++
-	} else {
-		d.PlayCount = 0
-	}
-	now := time.Now()
-	d.LastPlayedAt = &now
-	if err := saveEmbyUserData(user, d); err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	c.JSON(200, gin.H{
-		"PlaybackPositionTicks": d.PositionTicks,
-		"PlayCount":             d.PlayCount,
-		"Played":                d.Played,
-		"IsFavorite":            d.IsFavorite,
-	})
-}
-
-func embyMarkContainerPlayed(c *gin.Context, user *model.User, lib *embyLibrary, id string, played bool) {
-	var targets []*embyPlayTarget
-	if strings.HasPrefix(id, "sr-") {
-		key := strings.TrimPrefix(id, "sr-")
-		for _, ep := range lib.episodesOf(key, 0) {
-			if t, ok := lib.playTarget(ep.ID); ok {
-				targets = append(targets, t)
-			}
-		}
-	} else {
-		rest := strings.TrimPrefix(id, "sn-")
-		idx := strings.LastIndex(rest, "-")
-		if idx > 0 {
-			key := rest[:idx]
-			season, _ := strconv.Atoi(rest[idx+1:])
-			for _, ep := range lib.episodesOf(key, season) {
-				if t, ok := lib.playTarget(ep.ID); ok {
-					targets = append(targets, t)
-				}
-			}
-		}
-	}
-	for _, t := range targets {
-		d, err := loadEmbyUserData(user, t)
-		if err != nil {
-			embyUserDataError(c, err)
-			return
-		}
-		d.Played = played
-		d.PositionTicks = 0
-		if !played {
-			d.PlayCount = 0
-		}
-		if err := saveEmbyUserData(user, d); err != nil {
-			embyUserDataError(c, err)
-			return
-		}
-	}
-	c.Status(204)
-}
-
-func embySetFavorite(c *gin.Context, user *model.User, id string, fav bool) {
-	lib := loadEmbyLibrary(user)
-	target, ok := lib.playTarget(id)
-	if !ok {
-		embyNotFound(c)
-		return
-	}
-	d, err := loadEmbyUserData(user, target)
-	if err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	d.IsFavorite = fav
-	if err := saveEmbyUserData(user, d); err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	c.JSON(200, gin.H{
-		"PlaybackPositionTicks": d.PositionTicks,
-		"PlayCount":             d.PlayCount,
-		"Played":                d.Played,
-		"IsFavorite":            d.IsFavorite,
-	})
-}
-
-// embyUpdateUserData 部分更新用户状态
-func embyUpdateUserData(c *gin.Context, user *model.User, id string) {
-	lib := loadEmbyLibrary(user)
-	target, ok := lib.playTarget(id)
-	if !ok {
-		embyNotFound(c)
-		return
-	}
-	var body map[string]any
-	_ = c.ShouldBindJSON(&body)
-	d, err := loadEmbyUserData(user, target)
-	if err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	if v, ok := body["Played"].(bool); ok {
-		d.Played = v
-		if v {
-			d.PositionTicks = 0
-		}
-	}
-	if v, ok := body["IsFavorite"].(bool); ok {
-		d.IsFavorite = v
-	}
-	if v, ok := body["PlaybackPositionTicks"].(float64); ok {
-		d.PositionTicks = int64(v)
-	}
-	if v, ok := body["PlayCount"].(float64); ok {
-		d.PlayCount = int(v)
-	}
-	if err := saveEmbyUserData(user, d); err != nil {
-		embyUserDataError(c, err)
-		return
-	}
-	c.JSON(200, gin.H{
-		"PlaybackPositionTicks": d.PositionTicks,
-		"PlayCount":             d.PlayCount,
-		"Played":                d.Played,
-		"IsFavorite":            d.IsFavorite,
-	})
 }
 
 // embyRefreshItem 触发条目所属扫描路径的增量扫描
