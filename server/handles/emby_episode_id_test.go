@@ -97,3 +97,23 @@ func TestRegisterEpisodeIDLegacyAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildEmbyEpisodesMatchesFallbackSeasonAndOrdering(t *testing.T) {
+	items := []model.MediaItem{
+		{ID: 20, IsFolder: true, Episodes: `[{"file_name":"ep2.mkv","index":2,"season":2},{"file_name":"ep1.mkv","index":1,"season":1}]`},
+		{ID: 21, Season: 1, Episode: 3},
+	}
+	all := buildEmbyEpisodes(items, "series-key", "Pinned Series", 0)
+	if len(all) != 3 || all[0].Season != 1 || all[0].Index != 1 || all[1].Index != 3 || all[2].Season != 2 {
+		t.Fatalf("unexpected episode order: %#v", all)
+	}
+	for _, ep := range all {
+		if ep.SeriesName != "Pinned Series" {
+			t.Fatalf("series name = %q", ep.SeriesName)
+		}
+	}
+	season := buildEmbyEpisodes(items, "series-key", "Pinned Series", 2)
+	if len(season) != 1 || season[0].Season != 2 || season[0].Index != 2 {
+		t.Fatalf("season filter result = %#v", season)
+	}
+}

@@ -230,3 +230,67 @@ func TestEmbyPlaybackInfoMultiVersionOrderAndSelection(t *testing.T) {
 func (a embyQualityScore) betterThan(b embyQualityScore) bool {
 	return a.compare(b) > 0
 }
+
+func TestEmbyResolvedVersionOrderAndDefault(t *testing.T) {
+	lib := &embyLibrary{videos: []model.MediaItem{
+		{ID: 1, FileName: "Film.4320p.DV.iso"},
+		{ID: 2, FileName: "Film.1080p.DV.mkv"},
+		{ID: 3, FileName: "Film.2160p.mkv", MediaInfo: `{"bitrate":9000}`},
+		{ID: 4, FileName: "Film.2160p.HDR.mkv", MediaInfo: `{"bitrate":1000}`},
+		{ID: 5, FileName: "Film.2160p.HDR.mp4", MediaInfo: `{"bitrate":2000}`},
+	}}
+	for i := range lib.videos {
+		lib.videos[i].ExternalID = "tmdb:42"
+		lib.videos[i].MediaType = model.MediaTypeVideo
+		lib.videos[i].VideoType = "movie"
+	}
+	const id = "mv-2"
+	target := playTargetForMovieItem(&lib.videos[1], 5)
+	for _, tc := range []struct {
+		requested string
+		want      []uint
+	}{
+		{"", []uint{5, 4, 3, 2, 1}},
+		{"unknown", []uint{5, 4, 3, 2, 1}},
+		{embyGUID("mv-3"), []uint{3, 5, 4, 2, 1}},
+	} {
+		c, _ := newEmbyTestContext(http.MethodGet, "/Items/"+id, "", "192.0.2.1:1234")
+		playback := lib.resolvePlayback(id, target, tc.requested)
+		sources := playback.sources(c, id, false)
+		def := playback.defaultTarget
+		if len(sources) != len(tc.want) || def == nil || def.Item.ID != tc.want[0] {
+			t.Fatalf("request %q: got %d sources and default %+v, want %v", tc.requested, len(sources), def, tc.want)
+		}
+		for i, itemID := range tc.want {
+			want := embyNumericID("mv-" + strconv.FormatUint(uint64(itemID), 10))
+			if sources[i].Id != want || sources[i].ItemId != id {
+				t.Errorf("request %q: source %d = %q/%q, want %q/%q", tc.requested, i, sources[i].Id, sources[i].ItemId, want, id)
+			}
+		}
+	}
+}
+
+func TestEmbyResolvedSingleVersionRequestID(t *testing.T) {
+	const id = "mv-7"
+	lib := &embyLibrary{videos: []model.MediaItem{{
+		ID: 7, VideoType: "movie", MediaType: model.MediaTypeVideo,
+		FileName: "Film", FolderPath: "/Movies",
+		Episodes:  `[{"file_name":"Film.1080p.mkv"}]`,
+		MediaInfo: `{"streams":[{"type":"Video"},{"type":"Audio"},{"type":"Audio","is_default":true}]}`,
+	}}}
+	target := playTargetForMovieItem(&lib.videos[0], 7)
+	c, _ := newEmbyTestContext(http.MethodGet, "/Items/"+id, "", "192.0.2.1:1234")
+	playback := lib.resolvePlayback(id, target, embyNumericID(id))
+	sources := playback.sources(c, id, false)
+	def := playback.defaultTarget
+	if len(sources) != 1 || def == nil || def.RawPath != "/Movies/Film/Film.1080p.mkv" {
+		t.Fatalf("got %d sources and default %+v", len(sources), def)
+	}
+	s := sources[0]
+	if s.Id != id || s.ItemId != id || s.Name != "Film.1080p.mkv" || s.DirectStreamUrl != "/Videos/mv-7/stream.mkv?MediaSourceId=mv-7&Static=true" {
+		t.Fatalf("single source changed: %+v", s)
+	}
+	if s.DefaultAudioStreamIndex == nil || *s.DefaultAudioStreamIndex != 2 {
+		t.Fatalf("default audio = %v, want track 2", s.DefaultAudioStreamIndex)
+	}
+}

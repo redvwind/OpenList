@@ -246,9 +246,15 @@ func (l *embyLibrary) prebuildIndexes() {
 // buildEpisodesOf 只遍历该剧自己的条目（旧 episodesOf 每剧扫全库，
 // registerIDs 对每剧调用一次形成 O(剧数×全库)）。
 func (l *embyLibrary) buildEpisodesOf(s *embySeries) []*embyEpisode {
+	return buildEmbyEpisodes(s.Items, s.Key, s.Name, 0)
+}
+
+// buildEmbyEpisodes shares episode numbering, season filtering, and ordering
+// between indexed and fallback library paths.
+func buildEmbyEpisodes(items []model.MediaItem, seriesKey, seriesName string, seasonFilter int) []*embyEpisode {
 	var out []*embyEpisode
-	for i := range s.Items {
-		it := &s.Items[i]
+	for i := range items {
+		it := &items[i]
 		if it.IsFolder {
 			for idx, ep := range parseEpisodeList(it) {
 				num := ep.Index
@@ -256,15 +262,10 @@ func (l *embyLibrary) buildEpisodesOf(s *embySeries) []*embyEpisode {
 					num = idx + 1
 				}
 				season := episodeSeasonOf(it, ep)
-				out = append(out, &embyEpisode{
-					ID:         fmt.Sprintf("ep-%d-%d-%d", it.ID, season, num),
-					Item:       it,
-					Episode:    ep,
-					Index:      num,
-					Season:     season,
-					SeriesKey:  s.Key,
-					SeriesName: s.Name,
-				})
+				if seasonFilter > 0 && season != seasonFilter {
+					continue
+				}
+				out = append(out, &embyEpisode{ID: fmt.Sprintf("ep-%d-%d-%d", it.ID, season, num), Item: it, Episode: ep, Index: num, Season: season, SeriesKey: seriesKey, SeriesName: seriesName})
 			}
 			continue
 		}
@@ -272,18 +273,14 @@ func (l *embyLibrary) buildEpisodesOf(s *embySeries) []*embyEpisode {
 		if season <= 0 {
 			season = 1
 		}
+		if seasonFilter > 0 && season != seasonFilter {
+			continue
+		}
 		num := it.Episode
 		if num <= 0 {
 			num = 1
 		}
-		out = append(out, &embyEpisode{
-			ID:         fmt.Sprintf("ep-%d-%d-%d", it.ID, season, num),
-			Item:       it,
-			Index:      num,
-			Season:     season,
-			SeriesKey:  s.Key,
-			SeriesName: s.Name,
-		})
+		out = append(out, &embyEpisode{ID: fmt.Sprintf("ep-%d-%d-%d", it.ID, season, num), Item: it, Index: num, Season: season, SeriesKey: seriesKey, SeriesName: seriesName})
 	}
 	sortEpisodes(out)
 	return out

@@ -104,22 +104,32 @@ func (a embyQualityScore) compare(b embyQualityScore) int {
 	return 0
 }
 
-// embyMovieVersionDetails 取电影条目实际用于播放的 media_info、文件名和大小。
-// 文件夹型电影优先使用首集（正片）的信息，与 movieItem/playTarget 的规则一致。
-func embyMovieVersionDetails(it *model.MediaItem) (mediaInfo, fileName string, size int64) {
+type embyMovieFile struct {
+	name      string
+	mediaInfo string
+	size      int64
+	episode   *model.EpisodeInfo
+}
+
+// 文件夹型电影以首集为正片，未探测时回落到条目级 media_info。
+func embyMovieVersionDetails(it *model.MediaItem) embyMovieFile {
 	if it == nil {
-		return "", "", 0
+		return embyMovieFile{}
 	}
-	mediaInfo = it.MediaInfo
-	fileName = it.FileName
-	size = it.FileSize
+	file := embyMovieFile{name: it.FileName, mediaInfo: it.MediaInfo, size: it.FileSize}
 	if eps := parseEpisodeList(it); len(eps) > 0 && eps[0].FileName != "" {
-		fileName = eps[0].FileName
-		if eps[0].MediaInfo != "" {
-			mediaInfo = eps[0].MediaInfo
-		}
+		file.episode = &eps[0]
+		file.name = file.episode.FileName
+		file.mediaInfo = episodeMediaInfo(it, file.episode)
 	}
-	return mediaInfo, fileName, size
+	return file
+}
+
+func (file embyMovieFile) path(it *model.MediaItem) string {
+	if file.episode != nil {
+		return MediaEpisodeFilePath(it, file.episode)
+	}
+	return MediaItemFilePath(it)
 }
 
 // embyResolutionFromName 从文件名里的常见分辨率标记推断宽高（仅在 media_info
@@ -253,13 +263,13 @@ type embyMovieVersion struct {
 }
 
 func newEmbyMovieVersion(it *model.MediaItem) *embyMovieVersion {
-	mediaInfo, fileName, size := embyMovieVersionDetails(it)
+	file := embyMovieVersionDetails(it)
 	return &embyMovieVersion{
 		Item:      it,
-		MediaInfo: mediaInfo,
-		FileName:  fileName,
-		Size:      size,
-		Score:     embyVersionQuality(mediaInfo, fileName, size),
+		MediaInfo: file.mediaInfo,
+		FileName:  file.name,
+		Size:      file.size,
+		Score:     embyVersionQuality(file.mediaInfo, file.name, file.size),
 	}
 }
 
@@ -419,4 +429,24 @@ func orderEmbyPlayVersions(lib *embyLibrary, versions []*embyPlayVersion, reques
 	out = append(out, versions[:idx]...)
 	out = append(out, versions[idx+1:]...)
 	return out
+}
+
+type embyPlayback struct {
+	versions      []*embyPlayVersion
+	defaultTarget *embyPlayTarget
+}
+
+// 详情和 PlaybackInfo 共用同一次排序，预取目标始终对应首个媒体源。
+func (lib *embyLibrary) resolvePlayback(id string, target *embyPlayTarget, requestedSourceID string) embyPlayback {
+	playback := embyPlayback{defaultTarget: target}
+	if lib != nil && target != nil && target.Episode == nil &&
+		target.Item != nil && target.Item.MediaType != model.MediaTypeMusic &&
+		strings.HasPrefix(lib.origID(id), "mv-") {
+		versions := lib.moviePlayVersions(target.Item.ID)
+		playback.versions = orderEmbyPlayVersions(lib, versions, requestedSourceID)
+		if len(playback.versions) > 0 {
+			playback.defaultTarget = playback.versions[0].Target
+		}
+	}
+	return playback
 }
