@@ -11,6 +11,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -26,7 +27,7 @@ import (
 // 都会改变），扫描路径与媒体开关一并进指纹；用户数据（进度/收藏）
 // 写入时主动失效该用户快照；TTL 兜底。快照按用户可见范围隔离
 // （用户 ID+base_path+角色），不把一个用户的可见结果给另一个用户。
-// 快照构建 singleflight：同一时刻只构建一份，其余请求等待复用。
+// 快照构建 singleflight：同一用户范围只构建一份，其余请求等待复用。
 const (
 	embySnapshotTTL        = 5 * time.Minute
 	embySnapshotVersionGap = 2 * time.Second
@@ -39,7 +40,15 @@ type embySnapshotEntry struct {
 	builtAt time.Time
 }
 
+type embySnapshotBuild struct {
+	done chan struct{}
+	lib  *embyLibrary
+}
+
 type embySnapshotState struct {
+	checkMu        sync.Mutex
+	builds         map[string]*embySnapshotBuild
+	generation     uint64
 	mu             sync.Mutex
 	entries        map[string]*embySnapshotEntry
 	version        string
@@ -47,7 +56,7 @@ type embySnapshotState struct {
 	dbPtr          *gorm.DB
 }
 
-var embySnapshots = &embySnapshotState{entries: map[string]*embySnapshotEntry{}}
+var embySnapshots = &embySnapshotState{entries: map[string]*embySnapshotEntry{}, builds: map[string]*embySnapshotBuild{}}
 
 func embySnapshotScopeKey(user *model.User) string {
 	if user == nil {
@@ -65,53 +74,126 @@ func embySnapshotFingerprint() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%p:%d:%s", db.GetDb(), count, maxUpdate)
-	if paths, err := db.ListMediaScanPaths(""); err == nil {
-		for i := range paths {
-			fmt.Fprintf(&b, "|%d:%s:%s:%s", paths[i].ID, paths[i].Path, paths[i].Name, paths[i].TypeTag)
-		}
+	paths, err := db.ListMediaScanPaths("")
+	if err != nil {
+		return ""
+	}
+	for i := range paths {
+		fmt.Fprintf(&b, "|%d:%s:%s:%s", paths[i].ID, paths[i].Path, paths[i].Name, paths[i].TypeTag)
+	}
+	enabled, err := enabledMediaTypes()
+	if err != nil {
+		return ""
 	}
 	for _, mt := range []model.MediaType{model.MediaTypeVideo, model.MediaTypeMusic} {
-		fmt.Fprintf(&b, "|%s:%v", mt, MediaTypeEnabled(mt))
+		fmt.Fprintf(&b, "|%s:%v", mt, enabled[mt])
 	}
 	return b.String()
 }
 
-// loadEmbyLibraryCached 返回用户范围的媒体库快照，命中直接复用。
-func loadEmbyLibraryCached(user *model.User) *embyLibrary {
-	key := embySnapshotScopeKey(user)
-	now := time.Now()
+func (s *embySnapshotState) invalidateLocked() {
+	s.generation++
+	s.entries = make(map[string]*embySnapshotEntry)
+	s.builds = make(map[string]*embySnapshotBuild)
+}
 
-	embySnapshots.mu.Lock()
-	defer embySnapshots.mu.Unlock()
-
-	// DB 换了（重连/测试换库）立即失效，不等节流
-	if ptr := db.GetDb(); ptr != embySnapshots.dbPtr {
-		embySnapshots.dbPtr = ptr
-		embySnapshots.entries = map[string]*embySnapshotEntry{}
-		embySnapshots.version = ""
-		embySnapshots.versionChecked = time.Time{}
+// 指纹查询单独串行化，不占用快照表锁。
+func (s *embySnapshotState) checkVersion() {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+	s.mu.Lock()
+	if ptr := db.GetDb(); ptr != s.dbPtr {
+		s.invalidateLocked()
+		s.dbPtr = ptr
+		s.version = ""
+		s.versionChecked = time.Time{}
 	}
-	// 节流检查指纹；变化则整缓存失效（与图片缓存同策略）
-	if now.Sub(embySnapshots.versionChecked) >= embySnapshotVersionGap {
-		if fp := embySnapshotFingerprint(); fp != "" {
-			embySnapshots.versionChecked = now
-			if embySnapshots.version != "" && embySnapshots.version != fp {
-				embySnapshots.entries = map[string]*embySnapshotEntry{}
+	generation := s.generation
+	fresh := time.Since(s.versionChecked) < embySnapshotVersionGap
+	s.mu.Unlock()
+	if fresh {
+		return
+	}
+	fp := embySnapshotFingerprint()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation != s.generation || fp == "" {
+		return
+	}
+	if fp != s.version {
+		s.invalidateLocked()
+	}
+	s.version = fp
+	s.versionChecked = time.Now()
+}
+
+func (s *embySnapshotState) publishLocked(key string, lib *embyLibrary) {
+	if s.entries[key] == nil && len(s.entries) >= embySnapshotMaxScopes {
+		var oldest string
+		for k, e := range s.entries {
+			if oldest == "" || e.builtAt.Before(s.entries[oldest].builtAt) {
+				oldest = k
 			}
-			embySnapshots.version = fp
+		}
+		delete(s.entries, oldest)
+	}
+	s.entries[key] = &embySnapshotEntry{lib: lib, builtAt: time.Now()}
+}
+
+func loadEmbyLibraryCached(user *model.User) *embyLibrary {
+	s := embySnapshots
+	key := embySnapshotScopeKey(user)
+	for {
+		s.checkVersion()
+		s.mu.Lock()
+		if s.dbPtr != db.GetDb() {
+			s.mu.Unlock()
+			continue
+		}
+		if entry := s.entries[key]; entry != nil && time.Since(entry.builtAt) < embySnapshotTTL {
+			s.mu.Unlock()
+			return entry.lib
+		}
+		if build := s.builds[key]; build != nil {
+			s.mu.Unlock()
+			<-build.done
+			if build.lib != nil {
+				return build.lib
+			}
+			continue
+		}
+		build := &embySnapshotBuild{done: make(chan struct{})}
+		s.builds[key] = build
+		generation := s.generation
+		s.mu.Unlock()
+
+		lib, err := buildEmbyLibrary(user)
+		if err == nil {
+			lib.prebuildIndexes()
+		}
+		if err != nil {
+			log.Errorf("Emby 媒体库快照构建失败: %v", err)
+		}
+		s.mu.Lock()
+		// 失效或进度更新会撤销正在构建的快照，等待者也需重试。
+		if generation == s.generation && s.builds[key] == build && s.dbPtr == db.GetDb() {
+			delete(s.builds, key)
+			build.lib = lib
+			if err == nil {
+				s.publishLocked(key, lib)
+			}
+		}
+		close(build.done)
+		s.mu.Unlock()
+		if build.lib != nil {
+			return build.lib
+		}
+		if err != nil {
+			// Do not publish or reuse a partial build. Callers receive a minimal
+			// empty library while the next request retries the failed query.
+			return &embyLibrary{user: user, scanPathLibraries: map[uint]string{}, itemLibraries: map[uint]string{}, userData: map[[2]uint]*model.MediaUserData{}, ids: map[string]string{}}
 		}
 	}
-	if entry, ok := embySnapshots.entries[key]; ok && now.Sub(entry.builtAt) < embySnapshotTTL {
-		return entry.lib
-	}
-	// singleflight：持锁构建，并发请求等待后直接命中
-	lib := buildEmbyLibrary(user)
-	lib.prebuildIndexes()
-	if len(embySnapshots.entries) >= embySnapshotMaxScopes {
-		embySnapshots.entries = map[string]*embySnapshotEntry{}
-	}
-	embySnapshots.entries[key] = &embySnapshotEntry{lib: lib, builtAt: now}
-	return lib
 }
 
 // refreshEmbySnapshotUserData 用户数据写入后就地更新快照中的
@@ -122,7 +204,9 @@ func refreshEmbySnapshotUserData(user *model.User, d *model.MediaUserData) {
 		return
 	}
 	embySnapshots.mu.Lock()
-	entry, ok := embySnapshots.entries[embySnapshotScopeKey(user)]
+	key := embySnapshotScopeKey(user)
+	delete(embySnapshots.builds, key)
+	entry, ok := embySnapshots.entries[key]
 	embySnapshots.mu.Unlock()
 	if !ok {
 		return
@@ -138,7 +222,7 @@ func refreshEmbySnapshotUserData(user *model.User, d *model.MediaUserData) {
 // resetEmbySnapshots 清空快照（测试用）。
 func resetEmbySnapshots() {
 	embySnapshots.mu.Lock()
-	embySnapshots.entries = map[string]*embySnapshotEntry{}
+	embySnapshots.invalidateLocked()
 	embySnapshots.version = ""
 	embySnapshots.versionChecked = time.Time{}
 	embySnapshots.dbPtr = nil
@@ -262,8 +346,7 @@ func embyTrimFields(items []*embyItem, fieldsParam string) []*embyItem {
 // ==================== JSON gzip ====================
 
 // embyGzipMiddleware 对 Emby API 的 JSON 响应做 gzip。
-// 上海出向仅 2Mbps，列表 JSON 未压缩约 123KB、gzip 后约 29KB；
-// ESA 只能压缩边缘到客户端一段，源站到 ESA 必须自己压。
+// 在源站压缩响应以减少传输量。
 // 只压 JSON 且体积达阈值的响应；图片/流/302/已编码响应不碰。
 func embyGzipMiddleware(next gin.HandlerFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {

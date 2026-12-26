@@ -302,19 +302,35 @@ func discoverExternalSubtitlesWithProbe(ctx context.Context, videoRawPath string
 	return subs, true
 }
 
-// warehouseSubtitles 从字幕仓库读取某视频的外挂字幕元数据。
-// 仓库错误一律回退为空（播放不能因为仓库坏掉而失败）；正文不在列表路径读取。
-func warehouseSubtitles(videoPath string) []externalSubtitle {
-	if videoPath == "" {
-		return nil
+// 播放请求按路径哈希批量读取，正文仍由字幕流接口按需获取。
+type subtitleBatch struct {
+	tracks      map[string][]externalSubtitle
+	states      map[string]model.MediaSubtitleState
+	warehouseOK bool
+	statesOK    bool
+}
+
+func loadSubtitleBatch(paths []string, withStates bool) *subtitleBatch {
+	batch := &subtitleBatch{tracks: make(map[string][]externalSubtitle, len(paths))}
+	hashes := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		hash := model.SubtitlePathHash(path)
+		if _, ok := batch.tracks[hash]; ok {
+			continue
+		}
+		batch.tracks[hash] = nil
+		hashes = append(hashes, hash)
 	}
-	rows, err := db.ListMediaSubtitleMetaByPath(videoPath)
+	rows, err := db.ListMediaSubtitleMetaByHashes(hashes)
 	if err != nil {
-		return nil
+		return batch
 	}
-	subs := make([]externalSubtitle, 0, len(rows))
+	batch.warehouseOK = true
 	for _, row := range rows {
-		subs = append(subs, externalSubtitle{
+		batch.tracks[row.PathHash] = append(batch.tracks[row.PathHash], externalSubtitle{
 			FileName:     row.FileName,
 			Ext:          strings.ToLower(strings.TrimPrefix(row.Ext, ".")),
 			Language:     row.Language,
@@ -323,7 +339,11 @@ func warehouseSubtitles(videoPath string) []externalSubtitle {
 			Source:       row.Source,
 		})
 	}
-	return subs
+	if withStates {
+		batch.states, err = db.MediaSubtitleStatesByHashes(hashes)
+		batch.statesOK = err == nil
+	}
+	return batch
 }
 
 // subtitleDedupKey 区分语言+扩展名槽位；语言按小写比较，与 parseSubtitleLanguage
@@ -360,19 +380,28 @@ const subtitleStateRefreshInterval = 24 * time.Hour
 
 // subtitleStateResolution 记录一次字幕解析的来源与探测结果，供状态持久化判断。
 type subtitleStateResolution struct {
-	subs      []externalSubtitle
-	warehouse int
-	probed    bool
+	subs        []externalSubtitle
+	warehouse   int
+	warehouseOK bool
+	existing    model.MediaSubtitleState
+	probed      bool
 }
 
 // resolveExternalSubtitles 合并仓库与目录外挂字幕，并保留探测是否成功的信息。
 func resolveExternalSubtitles(ctx context.Context, videoRawPath string) subtitleStateResolution {
-	wh := warehouseSubtitles(videoRawPath)
+	return loadSubtitleBatch([]string{videoRawPath}, false).resolve(ctx, videoRawPath)
+}
+
+func (batch *subtitleBatch) resolve(ctx context.Context, videoRawPath string) subtitleStateResolution {
+	hash := model.SubtitlePathHash(videoRawPath)
+	wh := batch.tracks[hash]
 	sidecar, probed := discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
 	return subtitleStateResolution{
-		subs:      mergeExternalSubtitles(wh, sidecar),
-		warehouse: len(wh),
-		probed:    probed,
+		subs:        mergeExternalSubtitles(wh, sidecar),
+		warehouse:   len(wh),
+		warehouseOK: batch.warehouseOK && batch.statesOK,
+		existing:    batch.states[hash],
+		probed:      probed,
 	}
 }
 
@@ -409,7 +438,7 @@ func persistSubtitleState(target *embyPlayTarget, source *embyMediaSource, res s
 	_, hasMediaInfo := parseEmbyMediaInfo(target.MediaInfo)
 	hasExternal := len(res.subs) > 0
 	// 目录探测失败、仓库也没有结果时保持原状态，不能把"没看到"写成"确无字幕"。
-	if !res.probed && !hasExternal {
+	if !res.warehouseOK || (!res.probed && !hasExternal) {
 		return
 	}
 	state := computeSubtitleState(source.MediaStreams, hasMediaInfo, hasExternal)
@@ -429,10 +458,9 @@ func persistSubtitleState(target *embyPlayTarget, source *embyMediaSource, res s
 	case res.probed:
 		sourceName = "sidecar"
 	}
-	if existing, err := db.GetMediaSubtitleState(target.RawPath); err == nil {
-		if existing.State == state && time.Since(existing.CheckedAt) < subtitleStateRefreshInterval {
-			return
-		}
+	existing := res.existing
+	if existing.State == state && existing.Source == sourceName && time.Since(existing.CheckedAt) < subtitleStateRefreshInterval {
+		return
 	}
 	_ = db.UpsertMediaSubtitleState(&model.MediaSubtitleState{
 		PathHash:  model.SubtitlePathHash(target.RawPath),

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"slices"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -70,11 +71,14 @@ func SaveMediaUserData(d *model.MediaUserData) error {
 // ListMediaUserDataByItems 批量取用户对一组条目的播放状态
 func ListMediaUserDataByItems(userID uint, itemIDs []uint) ([]model.MediaUserData, error) {
 	var list []model.MediaUserData
-	if len(itemIDs) == 0 {
-		return list, nil
+	for ids := range slices.Chunk(itemIDs, 500) {
+		var rows []model.MediaUserData
+		if err := db.Where("user_id = ? AND item_id IN ?", userID, ids).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		list = append(list, rows...)
 	}
-	err := db.Where("user_id = ? AND item_id IN ?", userID, itemIDs).Find(&list).Error
-	return list, err
+	return list, nil
 }
 
 // ListMediaFavorites 用户收藏的条目

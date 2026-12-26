@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"gorm.io/gorm"
 )
 
 // Emby 图片接口的进程内缓存。
@@ -44,7 +46,11 @@ type embyImageCacheEntry struct {
 }
 
 type embyImageCacheState struct {
-	mu sync.RWMutex
+	mu         sync.RWMutex
+	rebuildMu  sync.Mutex
+	generation uint64
+	order      []uint
+	next       int
 	// items: 条目 ID -> 图片信息
 	items map[uint]embyImageCacheEntry
 	// index: 内部 ID / 外部数字 ID / 旧 GUID -> 候选条目 ID（id 升序）
@@ -69,6 +75,9 @@ var embyImageCache = &embyImageCacheState{
 func resetEmbyImageCache() {
 	embyImageCache.mu.Lock()
 	defer embyImageCache.mu.Unlock()
+	embyImageCache.generation++
+	embyImageCache.order = nil
+	embyImageCache.next = 0
 	embyImageCache.items = map[uint]embyImageCacheEntry{}
 	embyImageCache.index = nil
 	embyImageCache.indexBuilt = time.Time{}
@@ -108,7 +117,7 @@ func embyImageCanAccess(user *model.User, item *model.MediaItem) bool {
 	key := fmt.Sprintf("%d|%s|%d|%v", user.ID, user.BasePath, user.Role, user.Disabled)
 	now := time.Now()
 	embyImageCache.mu.RLock()
-	if entry, ok := embyImageCache.items[item.ID]; ok && now.Before(entry.expires) {
+	if entry, ok := embyImageCache.items[item.ID]; ok && entry.item == item && now.Before(entry.expires) {
 		if allowed, ok := entry.access[key]; ok {
 			embyImageCache.mu.RUnlock()
 			return allowed
@@ -117,7 +126,7 @@ func embyImageCanAccess(user *model.User, item *model.MediaItem) bool {
 	embyImageCache.mu.RUnlock()
 	allowed := CanUserAccessItem(user, item)
 	embyImageCache.mu.Lock()
-	if entry, ok := embyImageCache.items[item.ID]; ok && now.Before(entry.expires) {
+	if entry, ok := embyImageCache.items[item.ID]; ok && entry.item == item && now.Before(entry.expires) && len(entry.access) < embySnapshotMaxScopes {
 		if entry.access == nil {
 			entry.access = map[string]bool{}
 		}
@@ -148,6 +157,9 @@ func embyImageCacheEnsureFresh() {
 	defer embyImageCache.mu.Unlock()
 	embyImageCache.versionChecked = now
 	if embyImageCache.version != "" && embyImageCache.version != version {
+		embyImageCache.generation++
+		embyImageCache.order = nil
+		embyImageCache.next = 0
 		embyImageCache.items = map[uint]embyImageCacheEntry{}
 		embyImageCache.index = nil
 		embyImageCache.indexBuilt = time.Time{}
@@ -161,35 +173,43 @@ func embyImageCacheEnsureFresh() {
 // 用于匿名 tag 与缓存不一致时（刚刮削完、指纹尚未失效）自愈。
 func embyImageItemByID(id uint, force bool) *model.MediaItem {
 	now := time.Now()
-	if !force {
-		embyImageCache.mu.RLock()
-		entry, ok := embyImageCache.items[id]
-		embyImageCache.mu.RUnlock()
-		if ok && now.Before(entry.expires) {
-			return entry.item
-		}
+	c := embyImageCache
+	c.mu.RLock()
+	generation := c.generation
+	entry, ok := c.items[id]
+	c.mu.RUnlock()
+	if !force && ok && now.Before(entry.expires) {
+		return entry.item
 	}
 	item, err := db.GetMediaItemImageByID(id)
 	ttl := embyImageItemTTL
 	if err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
 		item = nil
 		ttl = embyImageNegativeTTL
 	}
-	embyImageCache.mu.Lock()
-	if len(embyImageCache.items) >= embyImageCacheMaxItems {
-		// 有界：超限先清过期项，仍超限整清（索引重建可回填）
-		for k, e := range embyImageCache.items {
-			if now.After(e.expires) {
-				delete(embyImageCache.items, k)
-			}
-		}
-		if len(embyImageCache.items) >= embyImageCacheMaxItems {
-			embyImageCache.items = map[uint]embyImageCacheEntry{}
+	c.mu.Lock()
+	if generation == c.generation {
+		c.putLocked(id, embyImageCacheEntry{item: item, expires: now.Add(ttl)})
+	}
+	c.mu.Unlock()
+	return item
+}
+
+// 按首次写入顺序逐条淘汰，刷新已有条目不重复占位。
+func (c *embyImageCacheState) putLocked(id uint, entry embyImageCacheEntry) {
+	if _, ok := c.items[id]; !ok {
+		if len(c.order) < embyImageCacheMaxItems {
+			c.order = append(c.order, id)
+		} else {
+			delete(c.items, c.order[c.next])
+			c.order[c.next] = id
+			c.next = (c.next + 1) % len(c.order)
 		}
 	}
-	embyImageCache.items[id] = embyImageCacheEntry{item: item, expires: now.Add(ttl)}
-	embyImageCache.mu.Unlock()
-	return item
+	c.items[id] = entry
 }
 
 // embyImageIndexLookup 查索引；未命中且距上次构建超过节流间隔时
@@ -210,70 +230,61 @@ func embyImageIndexLookup(key string) ([]uint, bool) {
 	}
 	embyImageCache.mu.RUnlock()
 
-	ids, ok := embyImageIndexRebuild(key)
-	if ok {
-		return ids, true
-	}
-	embyImageCache.mu.Lock()
-	if len(embyImageCache.missing) >= embyImageCacheMaxItems {
-		embyImageCache.missing = map[string]time.Time{}
-	}
-	embyImageCache.missing[key] = now.Add(embyImageNegativeTTL)
-	embyImageCache.mu.Unlock()
-	return nil, false
+	return embyImageIndexRebuild(key)
 }
 
-// embyImageIndexRebuild 在写锁下重建索引（防并发击穿），返回 key 的候选。
-// 距上次构建太近时直接用现有索引结果，不重复扫表。
+// 仅串行化重建，索引构建期间仍允许读缓存。条目按需加载。
 func embyImageIndexRebuild(key string) ([]uint, bool) {
-	embyImageCache.mu.Lock()
-	defer embyImageCache.mu.Unlock()
-	now := time.Now()
-	if embyImageCache.index != nil && now.Sub(embyImageCache.indexBuilt) < embyImageRebuildMinGap {
-		ids, ok := embyImageCache.index[key]
-		return ids, ok
-	}
-	index, items := buildEmbyImageIndex()
-	if index == nil {
-		// 构建失败保留旧索引（可能为 nil），不把失败结果缓存成空索引
-		if embyImageCache.index != nil {
-			ids, ok := embyImageCache.index[key]
+	c := embyImageCache
+	c.rebuildMu.Lock()
+	defer c.rebuildMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.index == nil || time.Since(c.indexBuilt) >= embyImageRebuildMinGap {
+		generation := c.generation
+		c.mu.Unlock()
+		index := buildEmbyImageIndex()
+		c.mu.Lock()
+		if index == nil || generation != c.generation {
+			ids, ok := c.index[key]
 			return ids, ok
 		}
-		return nil, false
+		c.index = index
+		c.indexBuilt = time.Now()
+		c.missing = map[string]time.Time{}
 	}
-	embyImageCache.index = index
-	embyImageCache.indexBuilt = now
-	embyImageCache.missing = map[string]time.Time{}
-	// 索引行自带封面等字段，顺带回填条目缓存，后续请求零 DB 查询
-	for i := range items {
-		it := items[i]
-		embyImageCache.items[it.ID] = embyImageCacheEntry{
-			item:    &it,
-			expires: now.Add(embyImageItemTTL),
+	ids, ok := c.index[key]
+	if !ok {
+		if len(c.missing) >= embyImageCacheMaxItems {
+			for k := range c.missing {
+				delete(c.missing, k)
+				break
+			}
 		}
+		c.missing[key] = time.Now().Add(embyImageNegativeTTL)
 	}
-	ids, ok := index[key]
 	return ids, ok
 }
 
 // buildEmbyImageIndex 用轻量列投影构建外部 ID / 聚合 key 索引。
 // 候选顺序与 loadEmbyLibrary 一致（id 升序），代表条目选择不变。
-func buildEmbyImageIndex() (map[string][]uint, []model.MediaItem) {
+func buildEmbyImageIndex() map[string][]uint {
 	rows, err := db.ListMediaItemImageIndex()
 	if err != nil {
-		return nil, nil
+		return nil
 	}
 	// series key 带媒体库隔离，需要扫描路径->库映射，与 loadEmbyLibrary 同法
 	lib := &embyLibrary{
 		scanPathLibraries: map[uint]string{},
 		itemLibraries:     map[uint]string{},
 	}
-	if paths, err := db.ListMediaScanPaths(model.MediaTypeVideo); err == nil {
-		for i := range paths {
-			if l := videoLibraryForScanPath(&paths[i]); l != "" {
-				lib.scanPathLibraries[paths[i].ID] = l
-			}
+	paths, err := db.ListMediaScanPaths(model.MediaTypeVideo)
+	if err != nil {
+		return nil
+	}
+	for i := range paths {
+		if l := videoLibraryForScanPath(&paths[i]); l != "" {
+			lib.scanPathLibraries[paths[i].ID] = l
 		}
 	}
 	for i := range rows {
@@ -358,30 +369,32 @@ func buildEmbyImageIndex() (map[string][]uint, []model.MediaItem) {
 	for i := range rows {
 		byID[rows[i].ID] = &rows[i]
 	}
-	if epRows, err := db.ListMediaItemEpisodesIndex(); err == nil {
-		for i := range epRows {
-			it := byID[epRows[i].ID]
-			if it == nil || it.MediaType != model.MediaTypeVideo || !isEmbySeriesItem(it) || !it.IsFolder {
-				continue
+	epRows, err := db.ListMediaItemEpisodesIndex()
+	if err != nil {
+		return nil
+	}
+	for i := range epRows {
+		it := byID[epRows[i].ID]
+		if it == nil || it.MediaType != model.MediaTypeVideo || !isEmbySeriesItem(it) || !it.IsFolder {
+			continue
+		}
+		key := lib.seriesKeyOf(it)
+		seasons := seriesSeasons[key]
+		if seasons == nil {
+			seasons = map[int][]uint{}
+			seriesSeasons[key] = seasons
+		}
+		probe := *it
+		probe.Episodes = epRows[i].Episodes
+		for idx, ep := range parseEpisodeList(&probe) {
+			num := ep.Index
+			if num <= 0 {
+				num = idx + 1
 			}
-			key := lib.seriesKeyOf(it)
-			seasons := seriesSeasons[key]
-			if seasons == nil {
-				seasons = map[int][]uint{}
-				seriesSeasons[key] = seasons
-			}
-			probe := *it
-			probe.Episodes = epRows[i].Episodes
-			for idx, ep := range parseEpisodeList(&probe) {
-				num := ep.Index
-				if num <= 0 {
-					num = idx + 1
-				}
-				s := episodeSeasonOf(it, ep)
-				seasons[s] = append(seasons[s], it.ID)
-				register(fmt.Sprintf("ep-%d-%d-%d", it.ID, s, num), it.ID)
-				register(fmt.Sprintf("ep-%d-%d", it.ID, num), it.ID)
-			}
+			s := episodeSeasonOf(it, ep)
+			seasons[s] = append(seasons[s], it.ID)
+			register(fmt.Sprintf("ep-%d-%d-%d", it.ID, s, num), it.ID)
+			register(fmt.Sprintf("ep-%d-%d", it.ID, num), it.ID)
 		}
 	}
 	for key, seasons := range seriesSeasons {
@@ -396,7 +409,7 @@ func buildEmbyImageIndex() (map[string][]uint, []model.MediaItem) {
 			}
 		}
 	}
-	return index, rows
+	return index
 }
 
 // embyImageResolveCandidates 把客户端 ID 解析为候选条目 ID 列表。
