@@ -61,8 +61,11 @@ type lazyReceiveDeps struct {
 	makeDir       func(ctx context.Context, path string) error
 	resolveTarget func(ctx context.Context, path string) (model.Obj, error)
 	shareReceive  func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error
-	pollInterval  time.Duration
-	pollTimeout   time.Duration
+	// refreshDir 强制刷新目录列表缓存；cookie-only 时落盘与播放同挂载，
+	// 父目录缓存不刷新就看不到刚 receive 的文件，轮询会误判超时。
+	refreshDir   func(ctx context.Context, path string) error
+	pollInterval time.Duration
+	pollTimeout  time.Duration
 	// base 为空时使用设置项 media_lazy_receive_base（默认 defaultEmbyLazyReceiveBase）。
 	base string
 }
@@ -86,6 +89,10 @@ func defaultLazyReceiveDeps() lazyReceiveDeps {
 				return err
 			}
 			return ops.ShareReceive(ctx, shareCode, receiveCode, fileIDs, cid)
+		},
+		refreshDir: func(ctx context.Context, path string) error {
+			_, err := fs.List(ctx, path, &fs.ListArgs{Refresh: true, NoLog: true})
+			return err
 		},
 		pollInterval: embyLazyReceivePollInterval,
 		pollTimeout:  embyLazyReceivePollTimeout,
@@ -266,6 +273,9 @@ func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		if deps.refreshDir != nil {
+			_ = deps.refreshDir(waitCtx, stdpath.Dir(dstPath))
+		}
 		if obj, err := deps.getExisting(waitCtx, dstPath); err == nil && lazyReceiveFileReady(obj, srcSize) {
 			return nil
 		}
