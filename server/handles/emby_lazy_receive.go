@@ -35,6 +35,21 @@ func embyLazyReceiveBase() string {
 	return utils.FixAndCleanPath(base)
 }
 
+// lazyReceiveFallbackBase 返回 115 Open 落盘失败时的兜底根目录：
+// 同一物理目录经 115 cookie ops 挂载访问（/115/... -> /115-ops/...）。
+// 115 Open 存储初始化失败（如 token/接口异常）时，分享条目仍可落盘播放；
+// 非 /115 前缀或已在 ops 挂载下时无兜底。
+func lazyReceiveFallbackBase(base string) string {
+	base = utils.FixAndCleanPath(base)
+	if base == "/115" {
+		return "/115-ops"
+	}
+	if strings.HasPrefix(base, "/115/") {
+		return "/115-ops" + strings.TrimPrefix(base, "/115")
+	}
+	return ""
+}
+
 // lazyReceiveDeps 是 lazy receive 核心逻辑的可注入依赖，便于单元测试。
 type lazyReceiveDeps struct {
 	getSource     func(ctx context.Context, rawPath string) (model.Obj, error)
@@ -164,6 +179,25 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 	fileName := stdpath.Base(dstPath)
 	key := shareCode + "|" + dstPath
 	return lazyReceiveOnce(ctx, key, func(ctx context.Context) (string, error) {
+		path, err := lazyReceiveAttempt(ctx, rawPath, dstPath, shareCode, receiveCode, fileName, deps)
+		if err == nil {
+			return path, nil
+		}
+		// 115 Open 落盘根不可用时（如存储初始化失败，mkdir code: 0），
+		// 经 ops 挂载的同一物理目录重试一次，避免分享条目整体 502。
+		if fb := lazyReceiveFallbackBase(base); fb != "" && (strings.Contains(err.Error(), "mkdir") || strings.Contains(err.Error(), "resolve target")) {
+			altPath, altErr := lazyReceiveTargetPath(fb, mountPath, shareCode, rawPath)
+			if altErr == nil && altPath != dstPath {
+				log.Warnf("[emby-lazy-receive] primary base failed, retry via ops mount")
+				return lazyReceiveAttempt(ctx, rawPath, altPath, shareCode, receiveCode, fileName, deps)
+			}
+		}
+		return "", err
+	})
+}
+
+func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiveCode, fileName string, deps lazyReceiveDeps) (string, error) {
+	{
 		// 目标已存在且可用：直接使用，不再 receive。
 		existing, existingErr := deps.getExisting(ctx, dstPath)
 		if existingErr == nil && lazyReceiveFileReady(existing, -1) {
@@ -210,7 +244,7 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 		}
 		log.Infof("[emby-lazy-receive] success cost=%s", time.Since(start).Round(time.Millisecond))
 		return dstPath, nil
-	})
+	}
 }
 
 // waitForLazyReceiveFile 轮询确认目标文件已落盘，尊重 ctx 取消与超时。

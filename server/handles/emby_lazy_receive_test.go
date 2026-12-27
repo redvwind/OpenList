@@ -206,3 +206,26 @@ func TestLazyReceiveFileReusesExisting(t *testing.T) {
 		t.Errorf("shareReceive called %d times for existing target, want 0", n)
 	}
 }
+
+func TestLazyReceiveFallbackViaOpsMount(t *testing.T) {
+	const mount = "/115/share-mount"
+	rawPath := mount + "/dir/file.mkv"
+	var received atomic.Bool
+	var receiveCalls atomic.Int32
+	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	deps.base = "/115/MuseMedia/_Inbox/lazy-receive"
+	deps.makeDir = func(ctx context.Context, path string) error {
+		if len(path) >= 5 && path[:5] == "/115/" {
+			return errors.New("code: 0, message: ")
+		}
+		return nil
+	}
+	got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc4", "rc", deps)
+	if err != nil {
+		t.Fatalf("lazyReceiveFile() error = %v", err)
+	}
+	want := "/115-ops/MuseMedia/_Inbox/lazy-receive/cc4/dir/file.mkv"
+	if got != want {
+		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
+	}
+}
