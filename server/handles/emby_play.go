@@ -424,7 +424,13 @@ func embyLyricsTrackEvents(content string, durationSec int) []gin.H {
 // 以及 /Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}。
 // 歌曲走原有歌词逻辑；视频条目按外挂字幕返回文件内容。
 func embySubtitleStream(c *gin.Context, user *model.User, id string) {
-	lib := loadEmbyLibrary(user)
+	libUser := user
+	if libUser == nil {
+		// 匿名取字幕：用全盘合成用户定位条目（nil 用户的库为空），
+		// 下发范围仍只有该条目的外挂字幕正文。
+		libUser = &model.User{BasePath: "/"}
+	}
+	lib := loadEmbyLibrary(libUser)
 	if item, ok := lib.songByID(lib.origID(id)); ok {
 		// 歌词原有行为保持不变（歌曲条目走原逻辑）
 		if item.Lyrics == "" {
