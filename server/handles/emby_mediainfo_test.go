@@ -171,12 +171,14 @@ func TestEmbyPlaybackInfoAppliesEpisodeMediaInfo(t *testing.T) {
 		t.Fatalf("ep1 streams = %+v", src.MediaStreams)
 	}
 
-	// S01E02：没有逐集信息，保持原有默认流
+	// S01E02：没有逐集信息，按文件名推断视频+音频轨（避免客户端拒绝直连）
 	src2 := playbackInfoSource(t, user, "ep-"+itemID+"-1-2")
 	if src2.Size != 0 || src2.RunTimeTicks != 0 {
 		t.Fatalf("ep2 should not have media_info applied: size %d ticks %d", src2.Size, src2.RunTimeTicks)
 	}
-	if len(src2.MediaStreams) != 1 || src2.MediaStreams[0].Type != "Video" {
+	if len(src2.MediaStreams) != 2 || src2.MediaStreams[0].Type != "Video" ||
+		src2.MediaStreams[0].Codec != "h264" || src2.MediaStreams[1].Type != "Audio" ||
+		src2.MediaStreams[1].Codec != "aac" {
 		t.Fatalf("ep2 streams = %+v", src2.MediaStreams)
 	}
 }
@@ -299,5 +301,16 @@ func TestDefaultAudioStreamFollowsFileDefault(t *testing.T) {
 	applyDefaultAudioStream(source4)
 	if source4.DefaultAudioStreamIndex != nil {
 		t.Fatalf("no-audio DefaultAudioStreamIndex = %v, want nil", *source4.DefaultAudioStreamIndex)
+	}
+}
+
+func TestSynthesizeEmbyStreams(t *testing.T) {
+	streams := synthesizeEmbyStreams("Film.2160p.HEVC.DTS-HD.mkv", "mkv")
+	if streams[0].Codec != "hevc" || streams[0].Width != 3840 || streams[1].Codec != "dca" {
+		t.Fatalf("streams = %+v", streams)
+	}
+	streams = synthesizeEmbyStreams("爸爸去哪儿 - S01E01 - 第1集.mp4", "mp4")
+	if streams[0].Codec != "h264" || streams[1].Codec != "aac" || streams[1].Index != 1 {
+		t.Fatalf("streams = %+v", streams)
 	}
 }

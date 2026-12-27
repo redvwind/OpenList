@@ -160,6 +160,62 @@ func applyDefaultAudioStream(source *embyMediaSource) {
 	source.DefaultAudioStreamIndex = &idx
 }
 
+// synthesizeEmbyStreams 在没有 media_info 时按文件名/容器推断视频+音频轨。
+// 分享挂载条目普遍没有探测信息，只给一条无 Codec 的 Video 轨会让部分
+// 客户端（网易爆米花 Filmly）按 DeviceProfile 判定不支持直连、转而请求
+// 转码 main.m3u8，本服务无转码，最终报「获取播放地址失败」；CapyPlayer
+// 不做该判定所以能播。推断值只影响客户端选播放方式，实际解码由播放器
+// 按真实码流进行。
+func synthesizeEmbyStreams(name, container string) []embyMediaStream {
+	lower := strings.ToLower(name)
+	videoCodec := "h264"
+	switch {
+	case strings.Contains(lower, "hevc") || strings.Contains(lower, "h265") ||
+		strings.Contains(lower, "x265") || strings.Contains(lower, "h.265"):
+		videoCodec = "hevc"
+	case strings.Contains(lower, "av1"):
+		videoCodec = "av1"
+	case strings.Contains(lower, "vp9"):
+		videoCodec = "vp9"
+	case strings.Contains(lower, "mpeg2") || strings.Contains(lower, "mpeg-2"):
+		videoCodec = "mpeg2video"
+	}
+	width, height := 0, 0
+	switch {
+	case strings.Contains(lower, "2160p") || strings.Contains(lower, "4k"):
+		width, height = 3840, 2160
+	case strings.Contains(lower, "1080p") || strings.Contains(lower, "1080i"):
+		width, height = 1920, 1080
+	case strings.Contains(lower, "720p"):
+		width, height = 1280, 720
+	case strings.Contains(lower, "576p"):
+		width, height = 1024, 576
+	case strings.Contains(lower, "480p"):
+		width, height = 854, 480
+	}
+	audioCodec := "aac"
+	switch {
+	case strings.Contains(lower, "truehd") || strings.Contains(lower, "atmos"):
+		audioCodec = "truehd"
+	case strings.Contains(lower, "dts"):
+		audioCodec = "dca"
+	case strings.Contains(lower, "eac3") || strings.Contains(lower, "ddp") ||
+		strings.Contains(lower, "dd+"):
+		audioCodec = "eac3"
+	case strings.Contains(lower, "ac3") || strings.Contains(lower, "dd5"):
+		audioCodec = "ac3"
+	case strings.Contains(lower, "flac"):
+		audioCodec = "flac"
+	case strings.Contains(lower, "mp3"):
+		audioCodec = "mp3"
+	}
+	_ = container
+	return []embyMediaStream{
+		{Type: "Video", Index: 0, Codec: videoCodec, Width: width, Height: height, IsDefault: true},
+		{Type: "Audio", Index: 1, Codec: audioCodec, Channels: 2, IsDefault: true},
+	}
+}
+
 // applyEmbyMediaInfo 将 media_info 填充到 MediaSource 的 Size/Bitrate/
 // RunTimeTicks/MediaStreams。media_info 缺失或无法解析时保持原值。
 func applyEmbyMediaInfo(source *embyMediaSource, raw string, fallbackDuration int) {

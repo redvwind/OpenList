@@ -248,6 +248,13 @@ func buildEmbyMediaSourceWithBatch(c *gin.Context, id string, target *embyPlayTa
 	}
 	// 统一应用持久化的 media_info：电影用条目级，剧集用逐集信息（无则回落条目级）
 	applyEmbyMediaInfo(&source, target.MediaInfo, target.Duration)
+	if !isAudio {
+		if info, ok := parseEmbyMediaInfo(target.MediaInfo); !ok || len(info.Streams) == 0 {
+			// 无探测信息（分享挂载条目为主）：推断轨道编码，避免客户端
+			// 因 Codec 未知拒绝直连（见 synthesizeEmbyStreams）。
+			source.MediaStreams = synthesizeEmbyStreams(target.Name, target.Container)
+		}
+	}
 	// 默认音轨 = 文件 default 轨（无标记时第一条），显式下发
 	// DefaultAudioStreamIndex，避免客户端按语言偏好强行选 chi 等配音轨。
 	applyDefaultAudioStream(&source)
@@ -446,7 +453,8 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 	sub := res.subs[rel]
 	if sub.Warehouse {
 		// 仓库字幕同样只服务于用户有权访问的视频路径；正文不经过文件系统。
-		if !CanUserAccessPath(user, target.RawPath) {
+		// user 为 nil 是匿名取字幕（见 dispatch 注释），条目已由哈希 ID 定位。
+		if user != nil && !CanUserAccessPath(user, target.RawPath) {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
 		}
@@ -461,8 +469,8 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 		return
 	}
 	subPath := stdpath.Join(stdpath.Dir(target.RawPath), sub.FileName)
-	// 再校验一次路径权限，避免越权访问
-	if !CanUserAccessPath(user, subPath) {
+	// 再校验一次路径权限，避免越权访问（匿名取字幕除外，见 dispatch 注释）
+	if user != nil && !CanUserAccessPath(user, subPath) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}

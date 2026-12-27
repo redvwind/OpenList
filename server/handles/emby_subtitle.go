@@ -570,8 +570,9 @@ func embyEmbeddedStreamCount(target *embyPlayTarget) int {
 			return len(streams)
 		}
 	}
-	// 没有 media_info 时 PlaybackInfo 只构造一条视频轨
-	return 1
+	// 没有 media_info 时 PlaybackInfo 构造推断的视频+音频两轨
+	// （见 synthesizeEmbyStreams），外挂字幕 Index 从 2 起。
+	return 2
 }
 
 // embyRequestedSubtitleRel 解析请求的字幕相对序号：
