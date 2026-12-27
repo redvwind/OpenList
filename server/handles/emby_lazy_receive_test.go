@@ -244,3 +244,69 @@ func TestLazyReceiveFallbackCookieOnly(t *testing.T) {
 		t.Errorf("dual-mount fallback = %q", got)
 	}
 }
+
+// 115 转存把 .MP4 落盘为 .mp4：轮询必须大小写不敏感并返回实际路径，
+// 否则文件已落盘却永远等不到，客户端超时后重试又撞重复转存报错。
+func TestLazyReceiveLandedCaseVariant(t *testing.T) {
+	const mount = "/115/share-mount"
+	rawPath := mount + "/dir/file.MP4"
+	want := "/115/_Inbox/lazy-receive/cc5/dir/file.mp4"
+
+	var received atomic.Bool
+	var receiveCalls atomic.Int32
+	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	deps.getSource = func(ctx context.Context, rawPath string) (model.Obj, error) {
+		return &model.Object{ID: "src-fid", Name: "file.MP4", Size: 100}, nil
+	}
+	deps.getExisting = func(ctx context.Context, path string) (model.Obj, error) {
+		return nil, errors.New("not found")
+	}
+	deps.listDir = func(ctx context.Context, path string) ([]model.Obj, error) {
+		if !received.Load() {
+			return nil, nil
+		}
+		return []model.Obj{&model.Object{ID: "dst", Name: "file.mp4", Size: 100}}, nil
+	}
+
+	got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc5", "rc", deps)
+	if err != nil {
+		t.Fatalf("lazyReceiveFile() error = %v", err)
+	}
+	if got != want {
+		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
+	}
+	if n := receiveCalls.Load(); n != 1 {
+		t.Errorf("shareReceive called %d times, want 1", n)
+	}
+}
+
+// 已落盘为小写扩展名时直接复用，不再重复 receive。
+func TestLazyReceiveReusesLandedCaseVariant(t *testing.T) {
+	const mount = "/115/share-mount"
+	rawPath := mount + "/dir/file.MP4"
+	want := "/115/_Inbox/lazy-receive/cc6/dir/file.mp4"
+
+	var received atomic.Bool
+	var receiveCalls atomic.Int32
+	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	deps.getSource = func(ctx context.Context, rawPath string) (model.Obj, error) {
+		return &model.Object{ID: "src-fid", Name: "file.MP4", Size: 100}, nil
+	}
+	deps.getExisting = func(ctx context.Context, path string) (model.Obj, error) {
+		return nil, errors.New("not found")
+	}
+	deps.listDir = func(ctx context.Context, path string) ([]model.Obj, error) {
+		return []model.Obj{&model.Object{ID: "dst", Name: "file.mp4", Size: 100}}, nil
+	}
+
+	got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc6", "rc", deps)
+	if err != nil {
+		t.Fatalf("lazyReceiveFile() error = %v", err)
+	}
+	if got != want {
+		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
+	}
+	if n := receiveCalls.Load(); n != 0 {
+		t.Errorf("shareReceive called %d times for landed variant, want 0", n)
+	}
+}
