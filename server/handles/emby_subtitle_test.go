@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -256,6 +257,76 @@ func TestEmbyPlaybackInfoIncludesExternalSubtitles(t *testing.T) {
 		if st.Type == "Subtitle" && st.IsDefault != (st.Index == idx) {
 			t.Errorf("subtitle %d IsDefault = %v", st.Index, st.IsDefault)
 		}
+	}
+}
+
+// 详情（MediaSources + 顶层 MediaStreams）必须与 PlaybackInfo 一致：
+// 网易爆米花/Filmly 在详情阶段就按这两处判定外挂字幕与直连。
+func TestEmbyGetItemMediaStreamsMatchPlaybackInfo(t *testing.T) {
+	user, item := setupExternalSubtitleTest(t)
+	id := "mv-" + strconv.FormatUint(uint64(item.ID), 10)
+	lib := loadEmbyLibrary(user)
+	c, w := newEmbyTestContext(http.MethodGet, "/Users/x/Items/"+id, "", "192.0.2.61:1234")
+	embyGetItem(c, lib, id)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GetItem status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var detail embyItem
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.MediaSources) != 1 {
+		t.Fatalf("detail MediaSources len = %d, want 1", len(detail.MediaSources))
+	}
+	src := playbackInfoSource(t, user, id)
+	if !reflect.DeepEqual(detail.MediaSources[0].MediaStreams, src.MediaStreams) {
+		t.Fatalf("detail source streams != PlaybackInfo streams\ndetail: %+v\nplayback: %+v",
+			detail.MediaSources[0].MediaStreams, src.MediaStreams)
+	}
+	if !reflect.DeepEqual(detail.MediaStreams, src.MediaStreams) {
+		t.Fatalf("detail top MediaStreams != PlaybackInfo streams\ndetail: %+v\nplayback: %+v",
+			detail.MediaStreams, src.MediaStreams)
+	}
+	external := 0
+	for _, st := range detail.MediaStreams {
+		if st.Type == "Subtitle" && st.IsExternal {
+			external++
+		}
+	}
+	if external != 3 {
+		t.Fatalf("detail external subtitles = %d, want 3", external)
+	}
+	if detail.MediaSources[0].DefaultSubtitleStreamIndex == nil ||
+		*detail.MediaSources[0].DefaultSubtitleStreamIndex != *src.DefaultSubtitleStreamIndex {
+		t.Fatalf("detail default subtitle index mismatch")
+	}
+}
+
+// 无 media_info 的分享条目：详情同样要带推断的视频+音频轨，
+// 否则客户端在详情阶段判定不支持直连、改走转码。
+func TestEmbyGetItemInferredStreamsMatchPlaybackInfo(t *testing.T) {
+	user, item := setupEmbyEpisodeMediaInfoTest(t)
+	id := "ep-" + strconv.FormatUint(uint64(item.ID), 10) + "-1-2"
+	lib := loadEmbyLibrary(user)
+	c, w := newEmbyTestContext(http.MethodGet, "/Users/x/Items/"+id, "", "192.0.2.62:1234")
+	embyGetItem(c, lib, id)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GetItem status = %d, body=%s", w.Code, w.Body.String())
+	}
+	var detail embyItem
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	src := playbackInfoSource(t, user, id)
+	if len(detail.MediaSources) != 1 ||
+		!reflect.DeepEqual(detail.MediaSources[0].MediaStreams, src.MediaStreams) ||
+		!reflect.DeepEqual(detail.MediaStreams, src.MediaStreams) {
+		t.Fatalf("detail streams mismatch: sources=%+v top=%+v playback=%+v",
+			detail.MediaSources, detail.MediaStreams, src.MediaStreams)
+	}
+	if len(detail.MediaStreams) != 2 || detail.MediaStreams[0].Codec != "h264" ||
+		detail.MediaStreams[1].Type != "Audio" || detail.MediaStreams[1].Codec != "aac" {
+		t.Fatalf("inferred streams = %+v", detail.MediaStreams)
 	}
 }
 

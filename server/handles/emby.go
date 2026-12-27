@@ -148,7 +148,7 @@ type embyItem struct {
 	GenreItems          []embyNameID
 	Studios             []embyNameID
 	People              []any
-	MediaStreams        []any
+	MediaStreams        []embyMediaStream
 	Taglines            []string
 	ProductionLocations []string
 	Keywords            []string
@@ -260,7 +260,7 @@ func (e embyItem) MarshalJSON() ([]byte, error) {
 		a.People = []any{}
 	}
 	if a.MediaStreams == nil {
-		a.MediaStreams = []any{}
+		a.MediaStreams = []embyMediaStream{}
 	}
 	if a.Taglines == nil {
 		a.Taglines = []string{}
