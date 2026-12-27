@@ -63,7 +63,11 @@ type lazyReceiveDeps struct {
 	shareReceive  func(ctx context.Context, shareCode, receiveCode string, fileIDs []string, cid string) error
 	// refreshDir 强制刷新目录列表缓存；cookie-only 时落盘与播放同挂载，
 	// 父目录缓存不刷新就看不到刚 receive 的文件，轮询会误判超时。
-	refreshDir   func(ctx context.Context, path string) error
+	refreshDir func(ctx context.Context, path string) error
+	// listDir 强制刷新并列出父目录，用于大小写不敏感地确认落盘文件：
+	// 115 转存会把源文件扩展名改小写（如 .MP4 -> .mp4），按源路径精确
+	// 查找永远找不到已落盘文件。
+	listDir      func(ctx context.Context, path string) ([]model.Obj, error)
 	pollInterval time.Duration
 	pollTimeout  time.Duration
 	// base 为空时使用设置项 media_lazy_receive_base（默认 defaultEmbyLazyReceiveBase）。
@@ -93,6 +97,9 @@ func defaultLazyReceiveDeps() lazyReceiveDeps {
 		refreshDir: func(ctx context.Context, path string) error {
 			_, err := fs.List(ctx, path, &fs.ListArgs{Refresh: true, NoLog: true})
 			return err
+		},
+		listDir: func(ctx context.Context, path string) ([]model.Obj, error) {
+			return fs.List(ctx, path, &fs.ListArgs{Refresh: true, NoLog: true})
 		},
 		pollInterval: embyLazyReceivePollInterval,
 		pollTimeout:  embyLazyReceivePollTimeout,
@@ -134,6 +141,47 @@ func lazyReceiveFileReady(obj model.Obj, srcSize int64) bool {
 		return true
 	}
 	return srcSize >= 0 && obj.GetSize() == srcSize
+}
+
+// hasUpperASCII 判断文件名是否含大写 ASCII 字母；只有这类文件才可能被
+// 115 转存改名（扩展名小写化），其余文件不做额外的目录列表请求。
+func hasUpperASCII(name string) bool {
+	for i := 0; i < len(name); i++ {
+		if name[i] >= 'A' && name[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
+// findLandedCaseVariant 在落盘父目录中大小写不敏感地查找已落盘文件，
+// 返回其实际路径（如源 .MP4 落盘为 .mp4）。同名多变体时优先大小与
+// 源文件一致者。找不到或未配置 listDir 时返回空。
+func findLandedCaseVariant(ctx context.Context, dstPath string, srcSize int64, deps lazyReceiveDeps) string {
+	if deps.listDir == nil || !hasUpperASCII(stdpath.Base(dstPath)) {
+		return ""
+	}
+	parent := stdpath.Dir(dstPath)
+	objs, err := deps.listDir(ctx, parent)
+	if err != nil {
+		return ""
+	}
+	var fallback string
+	for _, obj := range objs {
+		if obj == nil || !strings.EqualFold(obj.GetName(), stdpath.Base(dstPath)) {
+			continue
+		}
+		if !lazyReceiveFileReady(obj, srcSize) {
+			continue
+		}
+		if srcSize > 0 && obj.GetSize() == srcSize {
+			return stdpath.Join(parent, obj.GetName())
+		}
+		if fallback == "" {
+			fallback = stdpath.Join(parent, obj.GetName())
+		}
+	}
+	return fallback
 }
 
 // lazyReceiveCall 表示一次进行中的 lazy receive 调用，供并发等待者复用结果。
@@ -231,6 +279,12 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 		if srcID == "" {
 			return "", fmt.Errorf("lazy receive: source %q has empty id", rawPath)
 		}
+		// 已落盘但被 115 改了文件名大小写（如 .MP4 -> .mp4）：直接复用，
+		// 否则重复 receive 会报错、精确路径轮询也永远找不到。
+		if landed := findLandedCaseVariant(ctx, dstPath, srcObj.GetSize(), deps); landed != "" {
+			log.Debug("[emby-lazy-receive] reuse existing case variant")
+			return landed, nil
+		}
 
 		start := time.Now()
 		log.Info("[emby-lazy-receive] start")
@@ -248,18 +302,25 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 			return fail(fmt.Errorf("lazy receive: resolve target dir %q: %w", parent, err))
 		}
 		if err := deps.shareReceive(ctx, shareCode, receiveCode, []string{srcID}, target.GetID()); err != nil {
+			// 重复 receive 已落盘文件时 115 会报错；落盘文件在则直接复用。
+			if landed := findLandedCaseVariant(ctx, dstPath, srcObj.GetSize(), deps); landed != "" {
+				log.Infof("[emby-lazy-receive] success cost=%s", time.Since(start).Round(time.Millisecond))
+				return landed, nil
+			}
 			return fail(fmt.Errorf("lazy receive: receive share_code=%s file=%q: %w", shareCode, fileName, err))
 		}
-		if err := waitForLazyReceiveFile(ctx, dstPath, srcObj.GetSize(), deps); err != nil {
+		landed, err := waitForLazyReceiveFile(ctx, dstPath, srcObj.GetSize(), deps)
+		if err != nil {
 			return fail(err)
 		}
 		log.Infof("[emby-lazy-receive] success cost=%s", time.Since(start).Round(time.Millisecond))
-		return dstPath, nil
+		return landed, nil
 	}
 }
 
-// waitForLazyReceiveFile 轮询确认目标文件已落盘，尊重 ctx 取消与超时。
-func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, deps lazyReceiveDeps) error {
+// waitForLazyReceiveFile 轮询确认目标文件已落盘，返回实际落盘路径
+// （115 可能把扩展名改小写，与 dstPath 大小写不同），尊重 ctx 取消与超时。
+func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, deps lazyReceiveDeps) (string, error) {
 	timeout := deps.pollTimeout
 	if timeout <= 0 {
 		timeout = embyLazyReceivePollTimeout
@@ -273,18 +334,22 @@ func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if deps.refreshDir != nil {
+		// 大写文件名时 findLandedCaseVariant 的 listDir 已强制刷新，不重复列目录。
+		if deps.refreshDir != nil && !(deps.listDir != nil && hasUpperASCII(stdpath.Base(dstPath))) {
 			_ = deps.refreshDir(waitCtx, stdpath.Dir(dstPath))
 		}
 		if obj, err := deps.getExisting(waitCtx, dstPath); err == nil && lazyReceiveFileReady(obj, srcSize) {
-			return nil
+			return dstPath, nil
+		}
+		if landed := findLandedCaseVariant(waitCtx, dstPath, srcSize, deps); landed != "" {
+			return landed, nil
 		}
 		select {
 		case <-waitCtx.Done():
 			if ctx.Err() != nil {
-				return fmt.Errorf("lazy receive: waiting for %q: %w", dstPath, ctx.Err())
+				return "", fmt.Errorf("lazy receive: waiting for %q: %w", dstPath, ctx.Err())
 			}
-			return fmt.Errorf("lazy receive: target %q not found within %s", dstPath, timeout)
+			return "", fmt.Errorf("lazy receive: target %q not found within %s", dstPath, timeout)
 		case <-ticker.C:
 		}
 	}
