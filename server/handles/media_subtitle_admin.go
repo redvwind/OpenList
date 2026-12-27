@@ -62,6 +62,8 @@ func UploadMediaSubtitle(c *gin.Context) {
 		common.ErrorResp(c, fmt.Errorf("subtitle size must be between 1 byte and 8 MiB"), 400)
 		return
 	}
+	// 入库即转 UTF-8：源字幕常见 GBK/Big5/UTF-16，客户端按 UTF-8 解码会乱码。
+	content = normalizeSubtitleUTF8(content)
 	language := ""
 	if raw := strings.TrimSpace(req.Language); raw != "" {
 		language = subtitleLangNormalized(raw)

@@ -181,9 +181,9 @@ func subtitleContentType(ext string) string {
 	case "srt", "sub":
 		return "application/x-subrip; charset=utf-8"
 	case "ass", "ssa":
-		return "text/x-ssa"
+		return "text/x-ssa; charset=utf-8"
 	case "vtt":
-		return "text/vtt"
+		return "text/vtt; charset=utf-8"
 	default:
 		return "text/plain; charset=utf-8"
 	}
@@ -621,7 +621,8 @@ func serveExternalSubtitle(c *gin.Context, subPath string, sub externalSubtitle)
 		return
 	}
 	c.Header("Cache-Control", "no-cache")
-	c.Data(stdnet.StatusOK, subtitleContentType(sub.Ext), data)
+	// sidecar 文件编码不可控，下发时统一转 UTF-8 防客户端乱码。
+	c.Data(stdnet.StatusOK, subtitleContentType(sub.Ext), normalizeSubtitleUTF8(data))
 }
 
 // readExternalSubtitleContent 优先走 RangeReader（本地存储等），否则通过直链 HTTP 拉取。
