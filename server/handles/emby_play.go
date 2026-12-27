@@ -456,7 +456,8 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 			return
 		}
 		c.Header("Cache-Control", "no-cache")
-		c.Data(http.StatusOK, subtitleContentType(sub.Ext), content)
+		// 存量仓库条目可能仍是 GBK/Big5/UTF-16，下发时统一转 UTF-8。
+		c.Data(http.StatusOK, subtitleContentType(sub.Ext), normalizeSubtitleUTF8(content))
 		return
 	}
 	subPath := stdpath.Join(stdpath.Dir(target.RawPath), sub.FileName)
