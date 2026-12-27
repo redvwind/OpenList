@@ -142,11 +142,19 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 	// 不带的话详情页没有播放入口（PlaybackInfo 本身是正常的）。
 	if target, ok := lib.playTarget(id); ok {
 		playback := lib.resolvePlayback(id, target, embyRequestedMediaSourceID(c))
-		sources := playback.sources(c, id, false)
+		// 详情与 PlaybackInfo 必须一致：部分客户端（如网易爆米花/Filmly）
+		// 在详情阶段就按 MediaSources/MediaStreams 判定字幕与直连，
+		// 不等 PlaybackInfo。外挂字幕发现走仓库+目录缓存（30 分钟），
+		// 无 media_info 时的推断轨道也由同一构造路径生成。
+		sources := playback.sources(c, id, true)
 		// 打开详情即后台预取默认版本直链（点进去通常会播放）
 		embyPrefetchDefaultLink(c, playback.defaultTarget)
 		item.MediaSources = sources
 		item.MediaSourceCount = len(sources)
+		if len(sources) > 0 {
+			// 顶层 MediaStreams = 默认（首个）媒体源的轨道，与官方 Emby 一致
+			item.MediaStreams = append([]embyMediaStream(nil), sources[0].MediaStreams...)
+		}
 	}
 	// 有歌词的歌曲在详情里也带上媒体源：客户端歌词面板读取
 	// item.MediaSources[0].DefaultSubtitleStreamIndex 来定位歌词轨
@@ -166,6 +174,7 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 				DefaultAudioStreamIndex:    &audioIdx,
 				DefaultSubtitleStreamIndex: &idx,
 			}}
+			item.MediaStreams = append([]embyMediaStream(nil), item.MediaSources[0].MediaStreams...)
 		}
 	}
 	c.JSON(200, item)

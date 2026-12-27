@@ -180,7 +180,7 @@ func (p embyPlayback) sources(c *gin.Context, id string, discoverSubs bool) []em
 }
 
 // buildEmbyMediaSource 构造直连媒体源。discoverSubs 为 true 时额外探测
-// 外挂字幕（会列目录）；条目详情只需让客户端判定可播放，传 false 避免额外请求。
+// 外挂字幕（仓库+目录缓存）；详情与 PlaybackInfo 都传 true 保持一致。
 func buildEmbyMediaSource(c *gin.Context, id string, target *embyPlayTarget, discoverSubs bool) embyMediaSource {
 	return buildEmbyMediaSourceWithBatch(c, id, target, discoverSubs, nil)
 }
