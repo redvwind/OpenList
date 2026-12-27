@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
+
 	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
 )
 
@@ -39,4 +41,29 @@ func (d *Pan115) ShareReceive(ctx context.Context, shareCode, receiveCode string
 		SetResult(&result)
 	resp, err := req.Post(apiShareReceive)
 	return driver115.CheckErr(err, &result, resp)
+}
+
+// RapidSaveBySHA1 用已知整文件 SHA1 秒传到目标目录（不上传内容）。
+// proof 在 115 要求二次校验时按 signCheck 范围返回该段内容的 SHA1。
+// 返回 matched=false 表示未命中（需真实上传，本接口不做）。
+func (d *Pan115) RapidSaveBySHA1(ctx context.Context, dirID, name string, size int64, sha1 string, proof func(signCheck string) (string, error)) (bool, error) {
+	if dirID == "" {
+		return false, fmt.Errorf("rapid save: empty target dir id")
+	}
+	sha1 = strings.ToUpper(strings.TrimSpace(sha1))
+	if len(sha1) != utils.SHA1.Width {
+		return false, fmt.Errorf("rapid save: bad sha1 %q", sha1)
+	}
+	if err := d.WaitLimit(ctx); err != nil {
+		return false, err
+	}
+	// token/signature 需要 client.UserID/Userkey，先取上传信息填充。
+	if ok, err := d.client.UploadAvailable(); err != nil || !ok {
+		return false, err
+	}
+	resp, err := d.rapidUploadProof(size, name, dirID, "", sha1, proof)
+	if err != nil {
+		return false, err
+	}
+	return resp.Ok()
 }

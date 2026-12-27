@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	// defaultEmbyLazyReceiveBase 是 lazy receive 默认落盘根目录，位于 115 Open 挂载下。
+	// defaultEmbyLazyReceiveBase 是 lazy receive 默认落盘根目录，位于 115 挂载下。
 	defaultEmbyLazyReceiveBase = "/115/_Inbox/lazy-receive"
 	// embyLazyReceivePollInterval 与 embyLazyReceivePollTimeout 控制 115 落盘后的
 	// 一致性轮询（最多约 60s，间隔 2.5s）。
@@ -35,17 +35,21 @@ func embyLazyReceiveBase() string {
 	return utils.FixAndCleanPath(base)
 }
 
-// lazyReceiveFallbackBase 返回 115 Open 落盘失败时的兜底根目录：
-// 同一物理目录经 115 cookie ops 挂载访问（/115/... -> /115-ops/...）。
-// 115 Open 存储初始化失败（如 token/接口异常）时，分享条目仍可落盘播放；
-// 非 /115 前缀或已在 ops 挂载下时无兜底。
+// lazyReceiveFallbackBase 返回落盘失败时的兜底根目录：同一物理目录经
+// 配置的 115 cookie ops 挂载访问（双挂载时 /115/... -> /115-ops/...）。
+// cookie-only（ops 挂载即 /115）时兜底与主路径相同，返回空表示无兜底；
+// 非 /115 前缀时同样无兜底。
 func lazyReceiveFallbackBase(base string) string {
 	base = utils.FixAndCleanPath(base)
+	ops := media115OpsMountPath()
+	if ops == "/115" {
+		return ""
+	}
 	if base == "/115" {
-		return "/115-ops"
+		return ops
 	}
 	if strings.HasPrefix(base, "/115/") {
-		return "/115-ops" + strings.TrimPrefix(base, "/115")
+		return ops + strings.TrimPrefix(base, "/115")
 	}
 	return ""
 }
@@ -183,7 +187,7 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 		if err == nil {
 			return path, nil
 		}
-		// 115 Open 落盘根不可用时（如存储初始化失败，mkdir code: 0），
+		// 主落盘根不可用时（如存储初始化失败，mkdir code: 0），
 		// 经 ops 挂载的同一物理目录重试一次，避免分享条目整体 502。
 		if fb := lazyReceiveFallbackBase(base); fb != "" && (strings.Contains(err.Error(), "mkdir") || strings.Contains(err.Error(), "resolve target")) {
 			altPath, altErr := lazyReceiveTargetPath(fb, mountPath, shareCode, rawPath)

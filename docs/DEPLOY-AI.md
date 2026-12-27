@@ -20,7 +20,7 @@
 目标：
 1. 用 Docker Compose 部署，固定版本 v4.3.0，数据目录持久化，端口只绑 127.0.0.1；
 2. 对外访问时配置反向代理和 HTTPS，保留 302 和 Range，请求体上限至少 12 MiB；
-3. 引导我完成管理员初始化和网盘挂载（/115、/115-ops、/quark 按需），
+3. 引导我完成管理员初始化和网盘挂载（/115 用 115 Cloud Cookie 驱动并设 media_115_ops_mount=/115，/quark 按需），
    登录和扫码由我亲自操作，不要让我把密码或 Cookie 发到聊天里；
 4. 建好 Media/Movies、TV、Anime、Variety 目录和扫描路径外的 Inbox，
    开启 media_enabled、media_emby_enabled，配置 TMDB 刮削（密钥我单独提供）；

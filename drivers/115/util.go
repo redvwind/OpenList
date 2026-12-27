@@ -118,6 +118,14 @@ func (c *Pan115) GenerateToken(fileID, preID, timeStamp, fileSize, signKey, sign
 }
 
 func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID string, stream model.FileStreamer) (*driver115.UploadInitResp, error) {
+	return d.rapidUploadProof(fileSize, fileName, dirID, preID, fileID, func(signCheck string) (string, error) {
+		return UploadDigestRange(stream, signCheck)
+	})
+}
+
+// rapidUploadProof 同 rapidUpload，但二次校验（status 7）的 sign_val
+// 由调用方按 signCheck 范围提供（如从分享直链 Range 读取），无需本地文件流。
+func (d *Pan115) rapidUploadProof(fileSize int64, fileName, dirID, preID, fileID string, proof func(signCheck string) (string, error)) (*driver115.UploadInitResp, error) {
 	var (
 		ecdhCipher   *cipher.EcdhCipher
 		encrypted    []byte
@@ -195,7 +203,7 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 		if result.Status == 7 {
 			// Update signKey & signVal
 			signKey = result.SignKey
-			signVal, err = UploadDigestRange(stream, result.SignCheck)
+			signVal, err = proof(result.SignCheck)
 			if err != nil {
 				return nil, err
 			}

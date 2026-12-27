@@ -58,7 +58,7 @@ test -s public/dist/index.html && go build -o openlist .
 | `media_emby_require_image_tag` | `false` | 开启后匿名请求条目图片和固定媒体库封面须带有效 `tag`，部分客户端可能缺图。已认证请求不受影响 |
 | `media_emby_disable_admin_login` | `false` | 开启后两入口拒绝管理员登录及设备令牌、应用密钥认证，不影响 OpenList 管理登录。重新认证可验证 |
 | `media_lazy_receive_base` | `/115/_Inbox/lazy-receive` | 下次分享取流使用新的 VFS 落盘根目录，旧文件不会搬迁 |
-| `media_115_ops_mount` | `/115-ops` | 后续 115 原生转存和按需转存使用此 Cookie 挂载。确保已加载并可写，修改后重新发起操作 |
+| `media_115_ops_mount` | `/115-ops` | 115 原生转存、秒传回退和按需转存使用的 Cookie 挂载。只用 cookie 时设为 `/115`；双挂载时填 ops 挂载。确保已加载并可写 |
 
 ## Emby 兼容层
 
@@ -183,7 +183,7 @@ test -s public/dist/index.html && go build -o openlist .
 
 ### 挂载与完整性检查
 
-先创建可写的目标目录。服务端排除临时占位对象，要求真实目录 ID。对于 115，原生操作用 `media_115_ops_mount`（默认 `/115-ops`，115 Cloud Cookie 驱动），秒传回退固定使用 `/115`（115 Open）。两者应指向同一网盘并能访问同一目标目录。夸克需要在 `/quark` 挂载已登录的 Quark/UC 驱动，使用夸克分享服务。
+先创建可写的目标目录。服务端排除临时占位对象，要求真实目录 ID。对于 115，原生转存与秒传回退都用 `media_115_ops_mount` 指向的 115 Cloud Cookie 挂载（只用 cookie 时即 `/115`，不再需要 115 Open）。夸克需要在 `/quark` 挂载已登录的 Quark/UC 驱动，使用夸克分享服务。
 
 - **115** 分页读取根目录名称后优先整分享 `share/receive`。原生失败且没有已报告的成功项时，递归尝试 SHA1 秒传，必要时按 SignCheck 请求范围校验内容。已报告部分成功时不重复转存。检查 `saved` 和 `failed` 两个列表，后者也可能包含原生失败原因。原生成功返回的是按分享名称生成的目标路径，未逐文件验证落盘。
 - **夸克** 每页最多 100 项，核对分页总数一致、根条目 ID 非空且唯一，收齐后才提交。同步结果或异步任务成功后还要校验保存数量或返回的不同根 ID 数量与预期相符。任务每 2 秒轮询一次，最多 150 次，状态 2 表示完成，3 表示失败。成功返回 `saved` 名称列表。
@@ -207,12 +207,12 @@ test -s public/dist/index.html && go build -o openlist .
 
 1. 构造确定性落盘路径：`<media_lazy_receive_base>/<shareCode>/<相对分享挂载的路径>`，默认根目录 `/115/_Inbox/lazy-receive`。
 2. 若目标已存在且可用则直接复用，不再转存。
-3. 否则取源文件 ID，经配置的 115 cookie 挂载（`media_115_ops_mount`，默认 `/115-ops`）调用原生 `share/receive` 单文件转存到目标目录。
-4. 轮询确认落盘（间隔 2.5 秒，超时 60 秒），随后使用落盘路径走 115 Open 直链逻辑并 302。
+3. 否则取源文件 ID，经配置的 115 cookie 挂载（`media_115_ops_mount`，只用 cookie 时为 `/115`）调用原生 `share/receive` 单文件转存到目标目录。
+4. 轮询确认落盘（间隔 2.5 秒，超时 60 秒），随后使用落盘路径取 115 直链并 302。
 5. 同一 `shareCode|目标路径` 使用进程内 singleflight 去重；失败结果不缓存，下次请求可重试。
 
 - `PlaybackInfo` 会被客户端反复请求，按需转存只在实际取流时触发。转存或落盘失败会明确报错，不回落到分享直链。
-- 需要 115 Open 挂载（默认落盘根在 `/115` 下）、已登录的 115 Cloud Cookie 挂载和可用的 115 Share 挂载。
+- 需要已登录的 115 Cloud Cookie 挂载（默认落盘根在 `/115` 下）和可用的 115 Share 挂载。
 
 ## 已知限制
 

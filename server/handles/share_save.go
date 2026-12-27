@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
-	"github.com/OpenListTeam/OpenList/v4/drivers/115_open"
 	"github.com/OpenListTeam/OpenList/v4/drivers/quark_uc"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -228,16 +227,12 @@ func receive115Share(ctx context.Context, shareCode, receiveCode, targetPath, ta
 }
 
 // save115Share 递归列分享文件，逐个 SHA1 秒传到目标目录（重建子目录）。
-// PreID（前 128K 的 SHA1）未知，先用空值尝试；若 115 要求二次校验
-// （status 6/7/8），按 SignCheck 范围从分享直链 Range 读取内容算 SHA1 重试。
+// 走配置的 115 cookie 挂载（media_115_ops_mount），不依赖 115 Open；
+// 若 115 要求二次校验，按 SignCheck 范围从分享直链 Range 读取内容算 SHA1。
 func save115Share(ctx context.Context, shareCode, receiveCode, targetPath, targetID string) (saved, failed []string, err error) {
-	storage, err := op.GetStorageByMountPath("/115")
+	ops, err := media115OpsStorage()
 	if err != nil {
 		return nil, nil, err
-	}
-	d115, ok := storage.(*_115_open.Open115)
-	if !ok {
-		return nil, nil, fmt.Errorf("/115 storage is not 115 Open driver")
 	}
 	client := driver115.New()
 	var walk func(dirID, dstPath, dstID string) error
@@ -266,21 +261,16 @@ func save115Share(ctx context.Context, shareCode, receiveCode, targetPath, targe
 					}
 					continue
 				}
-				res, err := d115.RapidSave(ctx, dstID, f.FileName, int64(f.Size), f.Sha1, "", "", "")
-				if err == nil && res.Status != 2 && (res.Status == 6 || res.Status == 7 || res.Status == 8) {
-					signVal, serr := shareSignVal(ctx, client, shareCode, receiveCode, f.FileID, res.SignCheck)
-					if serr == nil {
-						res, err = d115.RapidSave(ctx, dstID, f.FileName, int64(f.Size), f.Sha1, "", res.SignKey, signVal)
-					} else {
-						err = fmt.Errorf("rapid status %d signcheck %s: %w", res.Status, res.SignCheck, serr)
-					}
-				}
+				matched, err := ops.RapidSaveBySHA1(ctx, dstID, f.FileName, int64(f.Size), f.Sha1,
+					func(signCheck string) (string, error) {
+						return shareSignVal(ctx, client, shareCode, receiveCode, f.FileID, signCheck)
+					})
 				if err != nil {
 					failed = append(failed, f.FileName+": "+err.Error())
-				} else if res.Status == 2 {
+				} else if matched {
 					saved = append(saved, dstPath+"/"+f.FileName)
 				} else {
-					failed = append(failed, fmt.Sprintf("%s: rapid status %d", f.FileName, res.Status))
+					failed = append(failed, f.FileName+": rapid upload not matched")
 				}
 			}
 			offset += len(resp.Data.List)

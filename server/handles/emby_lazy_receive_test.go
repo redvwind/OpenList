@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 )
 
@@ -208,6 +209,8 @@ func TestLazyReceiveFileReusesExisting(t *testing.T) {
 }
 
 func TestLazyReceiveFallbackViaOpsMount(t *testing.T) {
+	setupEmbySecurityTest(t)
+	setEmbySecuritySetting(conf.Media115OpsMount, "/115-ops")
 	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.mkv"
 	var received atomic.Bool
@@ -227,5 +230,17 @@ func TestLazyReceiveFallbackViaOpsMount(t *testing.T) {
 	want := "/115-ops/MuseMedia/_Inbox/lazy-receive/cc4/dir/file.mkv"
 	if got != want {
 		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
+	}
+}
+
+func TestLazyReceiveFallbackCookieOnly(t *testing.T) {
+	setupEmbySecurityTest(t)
+	setEmbySecuritySetting(conf.Media115OpsMount, "/115")
+	if got := lazyReceiveFallbackBase("/115/MuseMedia/_Inbox/lazy-receive"); got != "" {
+		t.Errorf("cookie-only fallback = %q, want empty", got)
+	}
+	setEmbySecuritySetting(conf.Media115OpsMount, "/115-ops")
+	if got := lazyReceiveFallbackBase("/115/MuseMedia/_Inbox/lazy-receive"); got != "/115-ops/MuseMedia/_Inbox/lazy-receive" {
+		t.Errorf("dual-mount fallback = %q", got)
 	}
 }
