@@ -161,6 +161,19 @@ func embyAPIInner(c *gin.Context) {
 		// /Items/{id}/Images/Primary 等：图片 URL 不带 token，必须匿名可访问
 		embyImage(c, segs[1], segs, true)
 		return
+	case len(lower) >= 4 && lower[0] == "videos" &&
+		(lower[2] == "subtitles" || (len(lower) >= 5 && lower[3] == "subtitles")):
+		// 外挂字幕取流匿名可达（与官方 Emby/Jellyfin 一致）：部分客户端
+		// （网易爆米花 Filmly）忽略 DeliveryUrl 的 query、按
+		// /Videos/{id}/{sourceId}/Subtitles/{index}/Stream.{codec} 自行拼
+		// 地址且不带 token，强制鉴权会让外挂字幕整轨消失。条目 ID 为
+		// 不可猜的哈希值，且只下发字幕正文；带 token 时仍按用户权限校验。
+		user, _ := embyAuth(c)
+		if c.IsAborted() {
+			return
+		}
+		embySubtitleStream(c, user, segs[1])
+		return
 	}
 
 	user, ok := embyAuth(c)
