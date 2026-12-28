@@ -56,6 +56,11 @@ type embyPrefetchJob struct {
 	reserved time.Time
 	priority int
 	seq      uint64
+	// delayed 为剧集页推测性预取（首集）：延迟启动，给用户选集留窗口；
+	// 期间明确播放意图（PlaybackInfo/取流）到达则直接丢弃，
+	// 不与实播抢 115 限速。实测预取首集与实播其他集并发是首播慢主因。
+	delayed   bool
+	notBefore time.Time
 }
 
 var (
@@ -87,6 +92,10 @@ var (
 
 // embyPrefetchDefaultLink 异步预取默认版本直链；任何不适合预取的情况直接跳过。
 func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget, priority int) {
+	embyPrefetchDefaultLinkDelayed(c, def, priority, 0)
+}
+
+func embyPrefetchDefaultLinkDelayed(c *gin.Context, def *embyPlayTarget, priority int, delay time.Duration) {
 	if def == nil || def.Item == nil || def.RawPath == "" {
 		return
 	}
@@ -101,7 +110,7 @@ func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget, priority int) 
 	if ua != "" {
 		header.Set("User-Agent", ua)
 	}
-	embyPrefetchLinkAsync(def.RawPath, c.ClientIP(), header, priority)
+	embyPrefetchLinkAsyncDelayed(def.RawPath, c.ClientIP(), header, priority, delay)
 }
 
 type prefetchCache struct {
@@ -139,6 +148,10 @@ func (cache *prefetchCache) Delete(key string) {
 }
 
 func embyPrefetchLinkAsync(path, ip string, header http.Header, priority int) {
+	embyPrefetchLinkAsyncDelayed(path, ip, header, priority, 0)
+}
+
+func embyPrefetchLinkAsyncDelayed(path, ip string, header http.Header, priority int, delay time.Duration) {
 	// 分享挂载的低优先级（详情批量拉取）不预取：转存要占 115 配额，
 	// 浏览几十个条目就会把真播放的 lazy receive 挤到客户端超时之后。
 	if priority < embyPrefetchPriorityHigh {
@@ -167,12 +180,26 @@ func embyPrefetchLinkAsync(path, ip string, header http.Header, priority int) {
 			kept = append(kept, job)
 		}
 		embyPrefetchQueue = kept
-	} else if embyPrefetchRunningCancel != nil &&
-		(embyPrefetchRunningPriority < embyPrefetchPriorityHigh || embyPrefetchRunningPath != path) {
-		// 高优先级（明确播放意图）到达：取消正在执行的低优先级预取，
-		// 或目标已变的推测性预取（如剧集页预取首集、用户改播其他集），
-		// 立刻让出 worker 与 115 限速配额，不等它取链/转存完成。
-		embyPrefetchRunningCancel()
+	} else {
+		if delay == 0 {
+			// 明确播放意图到达：丢弃排队中的推测性延迟预取。
+			kept := embyPrefetchQueue[:0]
+			for _, job := range embyPrefetchQueue {
+				if job.delayed && job.path != path {
+					embyPrefetchSeen.Delete(job.key)
+					continue
+				}
+				kept = append(kept, job)
+			}
+			embyPrefetchQueue = kept
+		}
+		if embyPrefetchRunningCancel != nil &&
+			(embyPrefetchRunningPriority < embyPrefetchPriorityHigh || embyPrefetchRunningPath != path) {
+			// 高优先级（明确播放意图）到达：取消正在执行的低优先级预取，
+			// 或目标已变的推测性预取（如剧集页预取首集、用户改播其他集），
+			// 立刻让出 worker 与 115 限速配额，不等它取链/转存完成。
+			embyPrefetchRunningCancel()
+		}
 	}
 	if len(embyPrefetchQueue) >= embyPrefetchMaxPending {
 		// 队列满：高优先级顶掉最旧的低优先级，低优先级直接丢弃。
@@ -197,6 +224,7 @@ func embyPrefetchLinkAsync(path, ip string, header http.Header, priority int) {
 	embyPrefetchQueue = append(embyPrefetchQueue, embyPrefetchJob{
 		path: path, ip: ip, header: header, key: key,
 		reserved: now, priority: priority, seq: embyPrefetchSeq,
+		delayed: delay > 0, notBefore: now.Add(delay),
 	})
 	embyPrefetchQueueMu.Unlock()
 	embyPrefetchOnce.Do(func() { go embyPrefetchWorker() })
@@ -216,12 +244,28 @@ func embyPrefetchWorker() {
 			<-embyPrefetchWake
 			continue
 		}
-		best := 0
+		now := time.Now()
+		best := -1
+		var earliest time.Time
 		for i, job := range embyPrefetchQueue {
-			if job.priority > embyPrefetchQueue[best].priority ||
+			if job.notBefore.After(now) {
+				if earliest.IsZero() || job.notBefore.Before(earliest) {
+					earliest = job.notBefore
+				}
+				continue
+			}
+			if best < 0 || job.priority > embyPrefetchQueue[best].priority ||
 				(job.priority == embyPrefetchQueue[best].priority && job.seq < embyPrefetchQueue[best].seq) {
 				best = i
 			}
+		}
+		if best < 0 {
+			embyPrefetchQueueMu.Unlock()
+			select {
+			case <-embyPrefetchWake:
+			case <-time.After(time.Until(earliest)):
+			}
+			continue
 		}
 		job := embyPrefetchQueue[best]
 		embyPrefetchQueue = append(embyPrefetchQueue[:best], embyPrefetchQueue[best+1:]...)
@@ -306,4 +350,23 @@ func embyPrefetchRun(parent context.Context, job embyPrefetchJob) error {
 		Header:   header,
 		Redirect: true,
 	})
+}
+
+// embyPrefetchCancelSpeculative 实播取流前调用：丢弃排队中的推测性
+// 延迟预取并取消正在执行的预取，让 115 限速全给实播 lazy/取链。
+func embyPrefetchCancelSpeculative() {
+	embyPrefetchQueueMu.Lock()
+	defer embyPrefetchQueueMu.Unlock()
+	kept := embyPrefetchQueue[:0]
+	for _, job := range embyPrefetchQueue {
+		if job.delayed {
+			embyPrefetchSeen.Delete(job.key)
+			continue
+		}
+		kept = append(kept, job)
+	}
+	embyPrefetchQueue = kept
+	if embyPrefetchRunningCancel != nil {
+		embyPrefetchRunningCancel()
+	}
 }

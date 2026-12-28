@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/media"
@@ -447,7 +448,7 @@ func embyShows(c *gin.Context, user *model.User, segs, lower []string, method st
 		// 只预取第一集，不整季转存；NextUp 预取的续播集由去重/优先级协调。
 		if len(items) > 0 {
 			if target, ok := lib.playTarget(items[0].Id); ok {
-				embyPrefetchDefaultLink(c, target, embyPrefetchPriorityHigh)
+				embyPrefetchDefaultLinkDelayed(c, target, embyPrefetchPriorityHigh, 2*time.Second)
 			}
 		}
 		c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
@@ -538,7 +539,7 @@ func embyNextUp(c *gin.Context, lib *embyLibrary) {
 	// 无 SeriesId 的全库 NextUp 不预取，避免浏览首页触发批量转存。
 	if seriesFilter != "" && len(items) > 0 {
 		if target, ok := lib.playTarget(items[0].Id); ok {
-			embyPrefetchDefaultLink(c, target, embyPrefetchPriorityHigh)
+			embyPrefetchDefaultLinkDelayed(c, target, embyPrefetchPriorityHigh, 2*time.Second)
 		}
 	}
 	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items)})

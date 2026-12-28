@@ -691,7 +691,25 @@ func findOrMakeChildDir(ctx context.Context, ops lazyDirLister, parentCID, name 
 // getShareSourceByTraversal 按祖先 ID 缓存逐级列分享目录定位源文件：
 // 此前 fs.Get 按路径递归，每级一次分享列表（1 rps 串行）；
 // 祖先 ID 缓存后同剧后续集只列一集所在目录一次。
+var shareSourceObjCache = struct {
+	sync.Mutex
+	entries map[string]struct {
+		obj    model.Obj
+		expiry time.Time
+	}
+}{entries: make(map[string]struct {
+	obj    model.Obj
+	expiry time.Time
+})}
+
 func getShareSourceByTraversal(ctx context.Context, share *share115.Pan115Share, mountPath, rawPath string) (model.Obj, error) {
+	cacheKey := share.Addition.ShareCode + ":" + utils.FixAndCleanPath(rawPath)
+	shareSourceObjCache.Lock()
+	if e, ok := shareSourceObjCache.entries[cacheKey]; ok && time.Now().Before(e.expiry) {
+		shareSourceObjCache.Unlock()
+		return e.obj, nil
+	}
+	shareSourceObjCache.Unlock()
 	mount := utils.FixAndCleanPath(mountPath)
 	raw := utils.FixAndCleanPath(rawPath)
 	if !strings.HasPrefix(raw, mount+"/") {
@@ -717,9 +735,26 @@ func getShareSourceByTraversal(ctx context.Context, share *share115.Pan115Share,
 		}
 		var found model.Obj
 		for _, obj := range objs {
-			if obj != nil && obj.GetName() == comp {
+			if obj == nil {
+				continue
+			}
+			if last && !obj.IsDir() && obj.GetID() != "" {
+				// 同目录兄弟文件 ID 一并缓存：同季后续集源定位零调用。
+				shareSourceObjCache.Lock()
+				if len(shareSourceObjCache.entries) >= 8192 {
+					shareSourceObjCache.entries = make(map[string]struct {
+						obj    model.Obj
+						expiry time.Time
+					})
+				}
+				shareSourceObjCache.entries[share.Addition.ShareCode+":"+stdpath.Join(stdpath.Dir(raw), obj.GetName())] = struct {
+					obj    model.Obj
+					expiry time.Time
+				}{obj, time.Now().Add(lazyParentCIDTTL)}
+				shareSourceObjCache.Unlock()
+			}
+			if obj.GetName() == comp {
 				found = obj
-				break
 			}
 		}
 		if found == nil {
