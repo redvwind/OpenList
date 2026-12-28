@@ -2,6 +2,8 @@ package handles
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	stdpath "path"
 	"strings"
@@ -64,7 +66,13 @@ type lazyReceiveDeps struct {
 	// listDir 强制刷新并列出父目录，用于大小写不敏感地确认落盘文件：
 	// 115 转存会把源文件扩展名改小写（如 .MP4 -> .mp4），按源路径精确
 	// 查找永远找不到已落盘文件。
-	listDir      func(ctx context.Context, path string) ([]model.Obj, error)
+	listDir func(ctx context.Context, path string) ([]model.Obj, error)
+	// resolveParent 按 cid 缓存逐级解析/创建落盘父目录并返回其 cid，
+	// 避免 op.Get/fs.MakeDir 按路径逐级列目录（每级一次 115 调用、
+	// 1 rps 串行，深层目录首播要等数秒）。为空时回落旧路径。
+	resolveParent func(ctx context.Context, parent string) (string, error)
+	// listDirByCID 按父目录 cid 列目录确认落盘，不再按路径走一遍。
+	listDirByCID func(ctx context.Context, cid string) ([]model.Obj, error)
 	pollInterval time.Duration
 	pollTimeout  time.Duration
 	// base 为空时使用设置项 media_lazy_receive_base（默认 defaultEmbyLazyReceiveBase）。
@@ -94,6 +102,14 @@ func defaultLazyReceiveDeps() lazyReceiveDeps {
 		listDir: func(ctx context.Context, path string) ([]model.Obj, error) {
 			return fs.List(ctx, path, &fs.ListArgs{Refresh: true, NoLog: true})
 		},
+		resolveParent: resolveLazyParentCID,
+		listDirByCID: func(ctx context.Context, cid string) ([]model.Obj, error) {
+			ops, err := media115OpsStorage()
+			if err != nil {
+				return nil, err
+			}
+			return ops.List(ctx, &model.Object{ID: cid, IsFolder: true}, model.ListArgs{Refresh: true})
+		},
 		pollInterval: embyLazyReceivePollInterval,
 		pollTimeout:  embyLazyReceivePollTimeout,
 	}
@@ -101,7 +117,10 @@ func defaultLazyReceiveDeps() lazyReceiveDeps {
 
 // lazyReceiveTargetPath 根据落盘根目录、分享挂载路径、shareCode 与源文件虚拟路径
 // 构造确定性落盘路径：
-// <base>/<shareCode>/<相对分享挂载的目录结构>/<文件名>。
+// <base>/<shareCode>/<源文件所在目录的哈希>/<文件名>。
+// 不再镜像源目录结构：深层目录首播时逐级 resolve/mkdir 每级一次
+// 115 调用（1 rps 串行），实测仅目录解析就占首播数秒、超过
+// Filmly 起播超时。哈希目录一层搞定，同季各集共用同一落盘目录。
 // 只做路径拼接与清理，不做 URL 编码，保留文件名中的特殊字符。
 func lazyReceiveTargetPath(base, mountPath, shareCode, rawPath string) (string, error) {
 	mount := utils.FixAndCleanPath(mountPath)
@@ -121,7 +140,8 @@ func lazyReceiveTargetPath(base, mountPath, shareCode, rawPath string) (string, 
 	if shareCode == "" {
 		return "", fmt.Errorf("empty share code")
 	}
-	return stdpath.Join(utils.FixAndCleanPath(base), shareCode, rel), nil
+	sum := sha256.Sum256([]byte(stdpath.Dir(rel)))
+	return stdpath.Join(utils.FixAndCleanPath(base), shareCode, hex.EncodeToString(sum[:8]), stdpath.Base(rel)), nil
 }
 
 // lazyReceiveFileReady 判断落盘文件是否可用：非目录且大小 > 0，或与源文件大小一致。
@@ -310,6 +330,8 @@ func lazyParentCIDDelete(parent string) {
 }
 
 func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiveCode, fileName string, deps lazyReceiveDeps) (string, error) {
+	attemptStart := time.Now()
+	log.Info("[emby-lazy-receive] start")
 	parent := stdpath.Dir(dstPath)
 	// 源文件 ID（分享挂载）与落盘父目录解析（cookie 挂载）走不同限速器，并行做。
 	type srcResult struct {
@@ -323,7 +345,14 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 	}()
 	cid, cidCached := lazyParentCIDGet(parent)
 	var cidErr error
-	if !cidCached {
+	if !cidCached && deps.resolveParent != nil {
+		if resolved, err := deps.resolveParent(ctx, parent); err == nil && resolved != "" {
+			cid = resolved
+			lazyParentCIDPut(parent, cid)
+		} else if err != nil {
+			cidErr = fmt.Errorf("lazy receive: resolve target dir %q: %w", parent, err)
+		}
+	} else if !cidCached {
 		// 先 resolve：父目录已存在时一次调用拿到 cid；不存在才 mkdir 后再 resolve。
 		// 不再预先 getExisting/列目录查已落盘——重复 receive 时 115 直接报错，
 		// 随后一次父目录列表确认即可，首播少两次串行 115 调用。
@@ -357,8 +386,10 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 		return "", cidErr
 	}
 
-	start := time.Now()
-	log.Info("[emby-lazy-receive] start")
+	// resolve/source 阶段耗时单独记录：此前 start 日志打在 receive 前，
+	// 目录解析占的数秒在日志里不可见，误判为转存本身慢。
+	log.Infof("[emby-lazy-receive] resolved cost=%s", time.Since(attemptStart).Round(time.Millisecond))
+	start := attemptStart
 	fail := func(err error) (string, error) {
 		log.Warnf("[emby-lazy-receive] failed cost=%s", time.Since(start).Round(time.Millisecond))
 		return "", err
@@ -366,7 +397,7 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 	if err := deps.shareReceive(ctx, shareCode, receiveCode, []string{srcObj.GetID()}, cid); err != nil {
 		// 已落盘文件重复 receive 时 115 报错；落盘文件在则直接复用
 		// （含扩展名被改小写的情况，大小写不敏感匹配）。
-		if landed := findLandedInParent(ctx, dstPath, srcObj.GetSize(), deps); landed != "" {
+		if landed := findLandedInParent(ctx, dstPath, cid, srcObj.GetSize(), deps); landed != "" {
 			log.Infof("[emby-lazy-receive] success cost=%s", time.Since(start).Round(time.Millisecond))
 			return landed, nil
 		}
@@ -376,7 +407,7 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 		}
 		return fail(fmt.Errorf("lazy receive: receive share_code=%s file=%q: %w", shareCode, fileName, err))
 	}
-	landed, err := waitForLazyReceiveFile(ctx, dstPath, srcObj.GetSize(), deps)
+	landed, err := waitForLazyReceiveFile(ctx, dstPath, cid, srcObj.GetSize(), deps)
 	if err != nil {
 		return fail(err)
 	}
@@ -386,7 +417,14 @@ func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiv
 
 // findLandedInParent 一次父目录列表（强制刷新）大小写不敏感地找已落盘文件，
 // 返回实际路径。无 listDir 时回落精确 getExisting（单测注入路径）。
-func findLandedInParent(ctx context.Context, dstPath string, srcSize int64, deps lazyReceiveDeps) string {
+func findLandedInParent(ctx context.Context, dstPath, cid string, srcSize int64, deps lazyReceiveDeps) string {
+	if cid != "" && deps.listDirByCID != nil {
+		objs, err := deps.listDirByCID(ctx, cid)
+		if err != nil {
+			return ""
+		}
+		return matchLandedObj(objs, dstPath, srcSize)
+	}
 	if deps.listDir == nil {
 		if obj, err := deps.getExisting(ctx, dstPath); err == nil && lazyReceiveFileReady(obj, srcSize) {
 			return dstPath
@@ -398,6 +436,11 @@ func findLandedInParent(ctx context.Context, dstPath string, srcSize int64, deps
 	if err != nil {
 		return ""
 	}
+	return matchLandedObj(objs, dstPath, srcSize)
+}
+
+func matchLandedObj(objs []model.Obj, dstPath string, srcSize int64) string {
+	parent := stdpath.Dir(dstPath)
 	var fallback string
 	for _, obj := range objs {
 		if obj == nil || !strings.EqualFold(obj.GetName(), stdpath.Base(dstPath)) {
@@ -419,7 +462,7 @@ func findLandedInParent(ctx context.Context, dstPath string, srcSize int64, deps
 // waitForLazyReceiveFile 轮询确认目标文件已落盘，返回实际落盘路径
 // （115 可能把扩展名改小写，与 dstPath 大小写不同），尊重 ctx 取消与超时。
 // 每轮只列一次父目录，不再 refresh+get+case 三连调用挤 1 rps 配额。
-func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, deps lazyReceiveDeps) (string, error) {
+func waitForLazyReceiveFile(ctx context.Context, dstPath, cid string, srcSize int64, deps lazyReceiveDeps) (string, error) {
 	timeout := deps.pollTimeout
 	if timeout <= 0 {
 		timeout = embyLazyReceivePollTimeout
@@ -433,7 +476,7 @@ func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if landed := findLandedInParent(waitCtx, dstPath, srcSize, deps); landed != "" {
+		if landed := findLandedInParent(waitCtx, dstPath, cid, srcSize, deps); landed != "" {
 			return landed, nil
 		}
 		select {
@@ -447,6 +490,141 @@ func waitForLazyReceiveFile(ctx context.Context, dstPath string, srcSize int64, 
 	}
 }
 
+// resolveLazyParentCID 按祖先 cid 缓存逐级解析/创建落盘父目录：
+// 缓存命中的祖先零调用，未命中的每级只列一次父目录（按 cid 直列，
+// 不走 op.Get 的路径递归），缺失时按 cid 直接 mkdir。
+// 此前 resolve+mkdir 按路径走，深层新目录要 5-6 次串行 115 调用。
+func resolveLazyParentCID(ctx context.Context, parent string) (string, error) {
+	ops, err := media115OpsStorage()
+	if err != nil {
+		return "", err
+	}
+	mount := media115OpsMountPath()
+	parent = utils.FixAndCleanPath(parent)
+	if parent != mount && !strings.HasPrefix(parent, mount+"/") {
+		// 落盘根不在 ops 挂载下（如兜底挂载）：回落旧路径解析。
+		target, err := resolveShareSaveTarget(ctx, parent)
+		if err != nil {
+			if mkErr := fs.MakeDir(ctx, parent); mkErr != nil {
+				return "", mkErr
+			}
+			target, err = resolveShareSaveTarget(ctx, parent)
+			if err != nil {
+				return "", err
+			}
+		}
+		return target.GetID(), nil
+	}
+	cid := ops.RootFolderID
+	if cid == "" {
+		cid = "0"
+	}
+	rel := strings.Trim(strings.TrimPrefix(parent, mount), "/")
+	if rel == "" {
+		return cid, nil
+	}
+	prefix := mount
+	for _, comp := range strings.Split(rel, "/") {
+		prefix = stdpath.Join(prefix, comp)
+		if cached, ok := lazyParentCIDGet(prefix); ok {
+			cid = cached
+			continue
+		}
+		next, err := findOrMakeChildDir(ctx, ops, cid, comp)
+		if err != nil {
+			return "", err
+		}
+		cid = next
+		lazyParentCIDPut(prefix, cid)
+	}
+	return cid, nil
+}
+
+type lazyDirLister interface {
+	List(ctx context.Context, dir model.Obj, args model.ListArgs) ([]model.Obj, error)
+	MakeDir(ctx context.Context, parentDir model.Obj, dirName string) (model.Obj, error)
+}
+
+func findOrMakeChildDir(ctx context.Context, ops lazyDirLister, parentCID, name string) (string, error) {
+	parentObj := &model.Object{ID: parentCID, IsFolder: true}
+	objs, err := ops.List(ctx, parentObj, model.ListArgs{Refresh: true})
+	if err != nil {
+		return "", err
+	}
+	for _, obj := range objs {
+		if obj != nil && obj.IsDir() && obj.GetName() == name && obj.GetID() != "" {
+			return obj.GetID(), nil
+		}
+	}
+	created, err := ops.MakeDir(ctx, parentObj, name)
+	if err != nil {
+		return "", err
+	}
+	if created != nil && created.GetID() != "" {
+		return created.GetID(), nil
+	}
+	// 驱动 mkdir 后取新目录信息失败时返回 (nil, nil)：再列一次父目录确认。
+	objs, err = ops.List(ctx, parentObj, model.ListArgs{Refresh: true})
+	if err != nil {
+		return "", err
+	}
+	for _, obj := range objs {
+		if obj != nil && obj.IsDir() && obj.GetName() == name && obj.GetID() != "" {
+			return obj.GetID(), nil
+		}
+	}
+	return "", fmt.Errorf("mkdir %q: created dir not found", name)
+}
+
+// getShareSourceByTraversal 按祖先 ID 缓存逐级列分享目录定位源文件：
+// 此前 fs.Get 按路径递归，每级一次分享列表（1 rps 串行）；
+// 祖先 ID 缓存后同剧后续集只列一集所在目录一次。
+func getShareSourceByTraversal(ctx context.Context, share *share115.Pan115Share, mountPath, rawPath string) (model.Obj, error) {
+	mount := utils.FixAndCleanPath(mountPath)
+	raw := utils.FixAndCleanPath(rawPath)
+	if !strings.HasPrefix(raw, mount+"/") {
+		return fs.Get(ctx, rawPath, &fs.GetArgs{NoLog: true})
+	}
+	rel := strings.TrimPrefix(raw, mount+"/")
+	comps := strings.Split(rel, "/")
+	id := share.RootFolderID
+	prefix := mount
+	for i, comp := range comps {
+		last := i == len(comps)-1
+		prefix = stdpath.Join(prefix, comp)
+		cacheKey := "share-src:" + share.Addition.ShareCode + ":" + prefix
+		if !last {
+			if cached, ok := lazyParentCIDGet(cacheKey); ok {
+				id = cached
+				continue
+			}
+		}
+		objs, err := share.List(ctx, &model.Object{ID: id, IsFolder: true}, model.ListArgs{Refresh: true})
+		if err != nil {
+			return nil, err
+		}
+		var found model.Obj
+		for _, obj := range objs {
+			if obj != nil && obj.GetName() == comp {
+				found = obj
+				break
+			}
+		}
+		if found == nil {
+			return nil, fmt.Errorf("source %q not found in share", rawPath)
+		}
+		if last {
+			return found, nil
+		}
+		if !found.IsDir() || found.GetID() == "" {
+			return nil, fmt.Errorf("source %q: %q is not a directory", rawPath, comp)
+		}
+		id = found.GetID()
+		lazyParentCIDPut(cacheKey, id)
+	}
+	return nil, fmt.Errorf("source %q not found in share", rawPath)
+}
+
 // ensureEmbyLazyReceive 对 115 Share 挂载上的播放目标执行 lazy receive，
 // 返回实际用于取流的落盘路径。非 115 Share 存储由调用方判断，不走此函数。
 func ensureEmbyLazyReceive(ctx context.Context, rawPath string, share *share115.Pan115Share) (string, error) {
@@ -454,5 +632,9 @@ func ensureEmbyLazyReceive(ctx context.Context, rawPath string, share *share115.
 		return rawPath, nil
 	}
 	mountPath := utils.GetActualMountPath(utils.FixAndCleanPath(share.GetStorage().MountPath))
-	return lazyReceiveFile(ctx, rawPath, mountPath, share.Addition.ShareCode, share.Addition.ReceiveCode, defaultLazyReceiveDeps())
+	deps := defaultLazyReceiveDeps()
+	deps.getSource = func(ctx context.Context, rawPath string) (model.Obj, error) {
+		return getShareSourceByTraversal(ctx, share, mountPath, rawPath)
+	}
+	return lazyReceiveFile(ctx, rawPath, mountPath, share.Addition.ShareCode, share.Addition.ReceiveCode, deps)
 }

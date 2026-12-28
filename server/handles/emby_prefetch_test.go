@@ -64,3 +64,48 @@ func TestPrefetchCacheBound(t *testing.T) {
 		t.Fatalf("expired entries remain: %d", len(cache.entries))
 	}
 }
+
+// 高优先级（播放意图）到达时取消正在执行的低优先级详情预取，
+// 不等它取链完成才让出 worker 与 115 限速配额。
+func TestEmbyPrefetchHighCancelsRunningLow(t *testing.T) {
+	old := embyPrefetchLink
+	defer func() { embyPrefetchLink = old }()
+	lowPath := "/115/MuseMedia/Movies/Cancel Low (2026)/movie.mkv"
+	highPath := "/115/MuseMedia/Movies/Cancel High (2026)/movie.mkv"
+	lowStarted := make(chan struct{}, 1)
+	lowCancelled := make(chan struct{}, 1)
+	highDone := make(chan struct{}, 1)
+	embyPrefetchLink = func(ctx context.Context, path string, args model.LinkArgs) error {
+		switch path {
+		case lowPath:
+			lowStarted <- struct{}{}
+			<-ctx.Done()
+			lowCancelled <- struct{}{}
+			return ctx.Err()
+		case highPath:
+			highDone <- struct{}{}
+			return nil
+		}
+		return nil
+	}
+	header := http.Header{"User-Agent": []string{"Filmly/Test"}}
+	embyPrefetchSeen.Delete(lowPath + "\x00Filmly/Test")
+	embyPrefetchSeen.Delete(highPath + "\x00Filmly/Test")
+	embyPrefetchLinkAsync(lowPath, "192.0.2.1", header, embyPrefetchPriorityLow)
+	select {
+	case <-lowStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("low prefetch did not start")
+	}
+	embyPrefetchLinkAsync(highPath, "192.0.2.1", header, embyPrefetchPriorityHigh)
+	select {
+	case <-lowCancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("running low prefetch was not cancelled by high priority")
+	}
+	select {
+	case <-highDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("high prefetch did not run after cancelling low")
+	}
+}

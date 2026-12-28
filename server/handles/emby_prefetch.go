@@ -28,7 +28,10 @@ import (
 //     后台 lazy receive + 预取落盘直链；详情批量拉取不触发转存，避免
 //     Filmly 浏览时几十个详情把 115 的 1 rps 配额挤爆、真播放排队超时；
 //   - 预取单 worker 串行 + 优先级队列：高优先级（播放意图）插队到
-//     排队中的低优先级之前，队列满丢低优先级，绝不并发轰 115；
+//     排队中的低优先级之前，并取消正在执行的低优先级（详情批量拉取
+//     会连发几十个低优先级预取，逐个取链挤占 115 的 1 rps 限速，
+//     真播放的 lazy receive 只能排在它们后面）；排队中的低优先级
+//     只保留最新一个，旧的直接丢弃；绝不并发轰 115；
 //   - 代理型存储不预取（直链不走 302，预取无收益）。
 const (
 	embyPrefetchDedupeTTL  = 20 * time.Minute // 略短于 115 直链缓存 25 分钟
@@ -64,6 +67,9 @@ var (
 	embyPrefetchWake    = make(chan struct{}, 1)
 	embyPrefetchSeq     uint64
 	embyPrefetchOnce    sync.Once
+	// 正在执行的任务（供高优先级取消低优先级），由 embyPrefetchQueueMu 保护
+	embyPrefetchRunningCancel   context.CancelFunc
+	embyPrefetchRunningPriority int
 	// 可替换以便单测
 	embyPrefetchLazyReceive = ensureEmbyLazyReceive
 	embyPrefetchLink        = func(ctx context.Context, path string, args model.LinkArgs) error {
@@ -148,6 +154,23 @@ func embyPrefetchLinkAsync(path, ip string, header http.Header, priority int) {
 		return
 	}
 	embyPrefetchQueueMu.Lock()
+	if priority < embyPrefetchPriorityHigh {
+		// 浏览批量拉详情时低优先级连发：只保留最新一个排队，
+		// 旧的逐个取链只会挤占 115 限速、拖慢真播放。
+		kept := embyPrefetchQueue[:0]
+		for _, job := range embyPrefetchQueue {
+			if job.priority < embyPrefetchPriorityHigh {
+				embyPrefetchSeen.Delete(job.key)
+				continue
+			}
+			kept = append(kept, job)
+		}
+		embyPrefetchQueue = kept
+	} else if embyPrefetchRunningCancel != nil && embyPrefetchRunningPriority < embyPrefetchPriorityHigh {
+		// 高优先级（明确播放意图）到达：取消正在执行的低优先级预取，
+		// 立刻让出 worker 与 115 限速配额，不等它取链完成。
+		embyPrefetchRunningCancel()
+	}
 	if len(embyPrefetchQueue) >= embyPrefetchMaxPending {
 		// 队列满：高优先级顶掉最旧的低优先级，低优先级直接丢弃。
 		dropped := false
@@ -199,19 +222,33 @@ func embyPrefetchWorker() {
 		}
 		job := embyPrefetchQueue[best]
 		embyPrefetchQueue = append(embyPrefetchQueue[:best], embyPrefetchQueue[best+1:]...)
+		ctx, cancel := context.WithCancel(context.Background())
+		embyPrefetchRunningCancel = cancel
+		embyPrefetchRunningPriority = job.priority
 		embyPrefetchQueueMu.Unlock()
-		if err := embyPrefetchRun(job.path, job.ip, job.header); err != nil {
-			embyPrefetchSeen.mu.Lock()
-			if embyPrefetchSeen.entries[job.key] == job.reserved.Add(embyPrefetchDedupeTTL) {
-				embyPrefetchSeen.entries[job.key] = time.Now().Add(embyPrefetchFailTTL)
+		err := embyPrefetchRun(ctx, job)
+		embyPrefetchQueueMu.Lock()
+		embyPrefetchRunningCancel = nil
+		embyPrefetchQueueMu.Unlock()
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				// 被高优先级取消：释放去重位，下次打开详情可重新预取。
+				embyPrefetchSeen.Delete(job.key)
+			} else {
+				embyPrefetchSeen.mu.Lock()
+				if embyPrefetchSeen.entries[job.key] == job.reserved.Add(embyPrefetchDedupeTTL) {
+					embyPrefetchSeen.entries[job.key] = time.Now().Add(embyPrefetchFailTTL)
+				}
+				embyPrefetchSeen.mu.Unlock()
 			}
-			embyPrefetchSeen.mu.Unlock()
 			log.Debugf("emby prefetch link %s failed: %v", job.path, err)
 		}
 	}
 }
 
-func embyPrefetchRun(path, ip string, header http.Header) error {
+func embyPrefetchRun(parent context.Context, job embyPrefetchJob) error {
+	path, ip, header := job.path, job.ip, job.header
 	var share *share115.Pan115Share
 	if storage, _, err := op.GetStorageAndActualPath(path); err == nil {
 		if sh, isShare := storage.(*share115.Pan115Share); isShare {
@@ -220,16 +257,25 @@ func embyPrefetchRun(path, ip string, header http.Header) error {
 			return nil
 		}
 	}
-	// 全局限速：预取串行且间隔不小于驱动限速，避免与正常播放抢配额
-	embyPrefetchGapMu.Lock()
-	wait := time.Until(embyPrefetchLastRun.Add(embyPrefetchMinGap))
-	if wait > 0 {
-		time.Sleep(wait)
+	// 低优先级预取串行且间隔不小于驱动限速，避免与正常播放抢配额；
+	// 高优先级是明确播放意图，驱动自身的 1 rps 限速已足够，
+	// 再叠一层人为间隔只会把 lazy receive 推过客户端起播超时。
+	if job.priority < embyPrefetchPriorityHigh {
+		embyPrefetchGapMu.Lock()
+		wait := time.Until(embyPrefetchLastRun.Add(embyPrefetchMinGap))
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-parent.Done():
+				embyPrefetchGapMu.Unlock()
+				return parent.Err()
+			}
+		}
+		embyPrefetchLastRun = time.Now()
+		embyPrefetchGapMu.Unlock()
 	}
-	embyPrefetchLastRun = time.Now()
-	embyPrefetchGapMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), embyPrefetchTimeout)
+	ctx, cancel := context.WithTimeout(parent, embyPrefetchTimeout)
 	defer cancel()
 	if share != nil {
 		landed, err := embyPrefetchLazyReceive(ctx, path, share)
