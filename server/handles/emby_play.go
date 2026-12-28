@@ -107,8 +107,8 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 // embyPlaybackInfo 返回直连播放信息。
 // 多版本电影返回全部版本（画质降序；请求指定 MediaSourceId 时该版本置顶），
 // 客户端默认选择第一个源播放。
-// 注意：PlaybackInfo 不触发 115 Share 的 lazy receive（客户端会反复请求此接口）；
-// 转存只在取流 embyStream 时按需执行。
+// 115 Share 的 lazy receive 由预取在后台触发（去重+singleflight，
+// 客户端反复请求不会重复转存），取流时通常已落盘，避免同步等待超时。
 func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	target, ok := lib.playTarget(id)
 	if !ok {
@@ -317,7 +317,7 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	}
 	playPath := target.RawPath
 	// 115 Share 挂载只支持列表，直链会 50029；取流前先 lazy receive 到 115 Open 网盘，
-	// 再用落盘路径走原有直链逻辑。PlaybackInfo 不触发此逻辑。
+	// 再用落盘路径走原有直链逻辑；预取通常已提前落盘，此处为兜底。
 	if storage, _, err := op.GetStorageAndActualPath(target.RawPath); err == nil {
 		if share, isShare := storage.(*share115.Pan115Share); isShare {
 			receivedPath, err := ensureEmbyLazyReceive(c.Request.Context(), target.RawPath, share)
