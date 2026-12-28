@@ -180,7 +180,9 @@ func synthesizeEmbyStreams(name, container string) []embyMediaStream {
 	case strings.Contains(lower, "mpeg2") || strings.Contains(lower, "mpeg-2"):
 		videoCodec = "mpeg2video"
 	}
-	width, height := 0, 0
+	// 无分辨率标记时给 1080p 默认值：Width/Height 缺失（0）会让
+	// Filmly 的 DeviceProfile 条件判定失败、拒绝直连改请求转码。
+	width, height := 1920, 1080
 	switch {
 	case strings.Contains(lower, "2160p") || strings.Contains(lower, "4k"):
 		width, height = 3840, 2160
@@ -210,9 +212,16 @@ func synthesizeEmbyStreams(name, container string) []embyMediaStream {
 		audioCodec = "mp3"
 	}
 	_ = container
+	videoBitRate := 8000000
+	switch {
+	case height >= 2160:
+		videoBitRate = 20000000
+	case height <= 720:
+		videoBitRate = 4000000
+	}
 	return []embyMediaStream{
-		{Type: "Video", Index: 0, Codec: videoCodec, Width: width, Height: height, IsDefault: true},
-		{Type: "Audio", Index: 1, Codec: audioCodec, Channels: 2, IsDefault: true},
+		{Type: "Video", Index: 0, Codec: videoCodec, Width: width, Height: height, BitRate: videoBitRate, IsDefault: true},
+		{Type: "Audio", Index: 1, Codec: audioCodec, Channels: 2, BitRate: 128000, SampleRate: 48000, IsDefault: true},
 	}
 }
 

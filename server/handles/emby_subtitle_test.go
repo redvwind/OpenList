@@ -242,7 +242,7 @@ func TestEmbyPlaybackInfoIncludesExternalSubtitles(t *testing.T) {
 		}
 		seenLang[st.Language] = st.Codec
 	}
-	if seenLang["chi"] != "subrip" || seenLang["cht"] != "ass" || seenLang["eng"] != "subrip" {
+	if seenLang["chi"] != "srt" || seenLang["cht"] != "ass" || seenLang["eng"] != "srt" {
 		t.Fatalf("external codecs = %v", seenLang)
 	}
 	// 默认轨：外挂中文 chi 优先于内嵌中文
