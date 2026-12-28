@@ -204,6 +204,11 @@ func lazyReceiveOnce(ctx context.Context, key string, fn func(context.Context) (
 		lazyReceiveGroup.mu.Unlock()
 		select {
 		case <-call.done:
+			if call.err != nil && ctx.Err() == nil && priority > call.priority {
+				// 加入的低优先级调用被取消（如预取被实播抢占）：
+				// 以自身优先级重新发起，不把取消错误抛给实播。
+				return lazyReceiveOnce(ctx, key, fn)
+			}
 			return call.path, call.obj, call.err
 		case <-ctx.Done():
 			return "", nil, ctx.Err()

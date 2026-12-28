@@ -354,19 +354,20 @@ func embyPrefetchRun(parent context.Context, job embyPrefetchJob) error {
 
 // embyPrefetchCancelSpeculative 实播取流前调用：丢弃排队中的推测性
 // 延迟预取并取消正在执行的预取，让 115 限速全给实播 lazy/取链。
-func embyPrefetchCancelSpeculative() {
+func embyPrefetchCancelSpeculative(exceptPath string) {
 	embyPrefetchQueueMu.Lock()
 	defer embyPrefetchQueueMu.Unlock()
 	kept := embyPrefetchQueue[:0]
 	for _, job := range embyPrefetchQueue {
-		if job.delayed {
+		if job.delayed && job.path != exceptPath {
 			embyPrefetchSeen.Delete(job.key)
 			continue
 		}
 		kept = append(kept, job)
 	}
 	embyPrefetchQueue = kept
-	if embyPrefetchRunningCancel != nil {
+	// 同集预取正在转存时取流会加入同一 singleflight，取消它等于取消实播。
+	if embyPrefetchRunningCancel != nil && embyPrefetchRunningPath != exceptPath {
 		embyPrefetchRunningCancel()
 	}
 }
