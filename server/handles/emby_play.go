@@ -321,7 +321,7 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	// 再用落盘路径走原有直链逻辑；预取通常已提前落盘，此处为兜底。
 	if storage, _, err := op.GetStorageAndActualPath(target.RawPath); err == nil {
 		if share, isShare := storage.(*share115.Pan115Share); isShare {
-			embyPrefetchCancelSpeculative()
+			embyPrefetchCancelSpeculative(target.RawPath)
 			receivedPath, obj, err := ensureEmbyLazyReceiveWithObj(c.Request.Context(), target.RawPath, share)
 			landedObj = obj
 			if err != nil {
