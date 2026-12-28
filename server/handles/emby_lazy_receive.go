@@ -237,7 +237,12 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 	}
 	fileName := stdpath.Base(dstPath)
 	key := shareCode + "|" + dstPath
-	return lazyReceiveOnce(ctx, key, func(ctx context.Context) (string, error) {
+	// 已落盘路径缓存：重复取流跳过逐次 115 存在性检查（1 rps 串行，
+	// 冷缓存时单次检查可达数秒，足以触发客户端起播超时）。
+	if landed, ok := lazyLandedCacheGet(key); ok {
+		return landed, nil
+	}
+	path, err := lazyReceiveOnce(ctx, key, func(ctx context.Context) (string, error) {
 		path, err := lazyReceiveAttempt(ctx, rawPath, dstPath, shareCode, receiveCode, fileName, deps)
 		if err == nil {
 			return path, nil
@@ -253,6 +258,52 @@ func lazyReceiveFile(ctx context.Context, rawPath, mountPath, shareCode, receive
 		}
 		return "", err
 	})
+	if err == nil {
+		lazyLandedCachePut(key, path)
+	}
+	return path, err
+}
+
+// 落盘路径缓存（进程内，30 分钟）：落盘文件被外部删除时最迟半小时后
+// 重新检查；期间取流直链失败会回落签名直链，与改动前行为一致。
+const lazyLandedCacheTTL = 30 * time.Minute
+
+var lazyLandedCache = struct {
+	sync.Mutex
+	entries map[string]struct {
+		path   string
+		expiry time.Time
+	}
+}{entries: make(map[string]struct {
+	path   string
+	expiry time.Time
+})}
+
+func lazyLandedCacheGet(key string) (string, bool) {
+	lazyLandedCache.Lock()
+	defer lazyLandedCache.Unlock()
+	e, ok := lazyLandedCache.entries[key]
+	if !ok || time.Now().After(e.expiry) {
+		return "", false
+	}
+	return e.path, true
+}
+
+func lazyLandedCachePut(key, path string) {
+	lazyLandedCache.Lock()
+	defer lazyLandedCache.Unlock()
+	if len(lazyLandedCache.entries) >= 4096 {
+		now := time.Now()
+		for k, e := range lazyLandedCache.entries {
+			if now.After(e.expiry) {
+				delete(lazyLandedCache.entries, k)
+			}
+		}
+	}
+	lazyLandedCache.entries[key] = struct {
+		path   string
+		expiry time.Time
+	}{path, time.Now().Add(lazyLandedCacheTTL)}
 }
 
 func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiveCode, fileName string, deps lazyReceiveDeps) (string, error) {
