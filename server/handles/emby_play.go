@@ -129,7 +129,7 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		}
 	}
 	// 后台预取默认版本直链，点播放时直接命中驱动缓存
-	embyPrefetchDefaultLink(c, playback.defaultTarget)
+	embyPrefetchDefaultLink(c, playback.defaultTarget, embyPrefetchPriorityHigh)
 	if len(sources) == 0 {
 		embyNotFound(c)
 		return

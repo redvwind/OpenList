@@ -194,7 +194,8 @@ func TestLazyReceiveFileReusesExisting(t *testing.T) {
 	var received atomic.Bool
 	received.Store(true)
 	var receiveCalls atomic.Int32
-	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	// 快路径不预查已落盘：重复 receive 被 115 拒绝后一次列表确认复用。
+	deps := testLazyReceiveDeps(&received, &receiveCalls, errors.New("already exists"))
 
 	got, err := lazyReceiveFile(context.Background(), rawPath, mount, "cc3", "rc", deps)
 	if err != nil {
@@ -203,8 +204,8 @@ func TestLazyReceiveFileReusesExisting(t *testing.T) {
 	if got != want {
 		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
 	}
-	if n := receiveCalls.Load(); n != 0 {
-		t.Errorf("shareReceive called %d times for existing target, want 0", n)
+	if n := receiveCalls.Load(); n != 1 {
+		t.Errorf("shareReceive called %d times for existing target, want 1 (fast path, no pre-check)", n)
 	}
 }
 
@@ -217,6 +218,12 @@ func TestLazyReceiveFallbackViaOpsMount(t *testing.T) {
 	var receiveCalls atomic.Int32
 	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
 	deps.base = "/115/MuseMedia/_Inbox/lazy-receive"
+	deps.resolveTarget = func(ctx context.Context, path string) (model.Obj, error) {
+		if len(path) >= 5 && path[:5] == "/115/" {
+			return nil, errors.New("code: 0, message: ")
+		}
+		return &model.Object{ID: "cid", Name: "lazy-receive", IsFolder: true}, nil
+	}
 	deps.makeDir = func(ctx context.Context, path string) error {
 		if len(path) >= 5 && path[:5] == "/115/" {
 			return errors.New("code: 0, message: ")
@@ -280,7 +287,7 @@ func TestLazyReceiveLandedCaseVariant(t *testing.T) {
 	}
 }
 
-// 已落盘为小写扩展名时直接复用，不再重复 receive。
+// 已落盘为小写扩展名时，重复 receive 报错后大小写不敏感复用。
 func TestLazyReceiveReusesLandedCaseVariant(t *testing.T) {
 	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.MP4"
@@ -288,7 +295,7 @@ func TestLazyReceiveReusesLandedCaseVariant(t *testing.T) {
 
 	var received atomic.Bool
 	var receiveCalls atomic.Int32
-	deps := testLazyReceiveDeps(&received, &receiveCalls, nil)
+	deps := testLazyReceiveDeps(&received, &receiveCalls, errors.New("already exists"))
 	deps.getSource = func(ctx context.Context, rawPath string) (model.Obj, error) {
 		return &model.Object{ID: "src-fid", Name: "file.MP4", Size: 100}, nil
 	}
@@ -306,7 +313,7 @@ func TestLazyReceiveReusesLandedCaseVariant(t *testing.T) {
 	if got != want {
 		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
 	}
-	if n := receiveCalls.Load(); n != 0 {
-		t.Errorf("shareReceive called %d times for landed variant, want 0", n)
+	if n := receiveCalls.Load(); n != 1 {
+		t.Errorf("shareReceive called %d times for landed variant, want 1 (fast path)", n)
 	}
 }

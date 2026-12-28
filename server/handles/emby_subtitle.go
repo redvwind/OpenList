@@ -17,6 +17,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	inet "github.com/OpenListTeam/OpenList/v4/internal/net"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
 	"github.com/gin-gonic/gin"
@@ -299,6 +300,62 @@ func discoverExternalSubtitlesWithProbe(ctx context.Context, videoRawPath string
 	return subs, true
 }
 
+// discoverExternalSubtitlesForPlayback 限速网盘（115/夸克）走异步探测，
+// 本地等廉价存储同步探测，外挂字幕首播即带上。
+func discoverExternalSubtitlesForPlayback(ctx context.Context, videoRawPath string) ([]externalSubtitle, bool) {
+	if storage, _, err := op.GetStorageAndActualPath(videoRawPath); err == nil {
+		switch storage.GetStorage().Driver {
+		case "115 Cloud", "115 Share", "Quark", "QuarkTV", "QuarkOpen":
+			return discoverExternalSubtitlesAsync(videoRawPath)
+		}
+	}
+	return discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
+}
+
+// 后台字幕探测：同目录去重、最多 2 并发、队列满丢弃，绝不挤占播放配额。
+var subtitleProbeQueue = struct {
+	sync.Mutex
+	pending map[string]bool
+	slots   chan struct{}
+}{pending: make(map[string]bool), slots: make(chan struct{}, 2)}
+
+// discoverExternalSubtitlesAsync 缓存命中返回结果；未命中只调度后台探测
+// 并立即返回 probed=false，调用方据此不把"未探测"误记成"没有字幕"。
+func discoverExternalSubtitlesAsync(videoRawPath string) ([]externalSubtitle, bool) {
+	if videoRawPath == "" {
+		return nil, false
+	}
+	if subs, ok := processExternalSubtitleCache.get(videoRawPath); ok {
+		return subs, true
+	}
+	dir := stdpath.Dir(videoRawPath)
+	subtitleProbeQueue.Lock()
+	if subtitleProbeQueue.pending[dir] {
+		subtitleProbeQueue.Unlock()
+		return nil, false
+	}
+	select {
+	case subtitleProbeQueue.slots <- struct{}{}:
+	default:
+		subtitleProbeQueue.Unlock()
+		return nil, false
+	}
+	subtitleProbeQueue.pending[dir] = true
+	subtitleProbeQueue.Unlock()
+	go func() {
+		defer func() {
+			<-subtitleProbeQueue.slots
+			subtitleProbeQueue.Lock()
+			delete(subtitleProbeQueue.pending, dir)
+			subtitleProbeQueue.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
+	}()
+	return nil, false
+}
+
 // 播放请求按路径哈希批量读取，正文仍由字幕流接口按需获取。
 type subtitleBatch struct {
 	tracks      map[string][]externalSubtitle
@@ -392,7 +449,12 @@ func resolveExternalSubtitles(ctx context.Context, videoRawPath string) subtitle
 func (batch *subtitleBatch) resolve(ctx context.Context, videoRawPath string) subtitleStateResolution {
 	hash := model.SubtitlePathHash(videoRawPath)
 	wh := batch.tracks[hash]
-	sidecar, probed := discoverExternalSubtitlesWithProbe(ctx, videoRawPath)
+	// 详情/PlaybackInfo 不同步列目录探外挂字幕：Filmly 浏览时批量拉
+	// 几十个详情，同步探测会把 115 的 1 rps 配额挤爆，真播放的
+	// lazy receive/取链排队到客户端超时。缓存命中直接用，未命中后台
+	// 探测回填，仓库字幕（主来源）仍即时下发；下一次详情/PlaybackInfo
+	// 即可带上目录外挂。字幕取流接口仍同步探测（见 resolveExternalSubtitles）。
+	sidecar, probed := discoverExternalSubtitlesForPlayback(ctx, videoRawPath)
 	return subtitleStateResolution{
 		subs:        mergeExternalSubtitles(wh, sidecar),
 		warehouse:   len(wh),

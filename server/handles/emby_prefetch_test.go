@@ -33,14 +33,14 @@ func TestEmbyPrefetchDedupesSamePathAndUA(t *testing.T) {
 	path := "/115/MuseMedia/Movies/Prefetch Test (2026)/movie.mkv"
 	embyPrefetchSeen.Delete(path + "\x00Moonfin/Test")
 	// 详情 + PlaybackInfo 连发：只应真正取链一次
-	embyPrefetchLinkAsync(path, "192.0.2.1", header)
-	embyPrefetchLinkAsync(path, "192.0.2.1", header)
-	embyPrefetchLinkAsync(path, "192.0.2.1", header)
+	embyPrefetchLinkAsync(path, "192.0.2.1", header, embyPrefetchPriorityHigh)
+	embyPrefetchLinkAsync(path, "192.0.2.1", header, embyPrefetchPriorityHigh)
+	embyPrefetchLinkAsync(path, "192.0.2.1", header, embyPrefetchPriorityHigh)
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && calls.Load() == 0 {
 		// 队列满时预取会被丢弃并释放去重位，稍后重试即可
-		embyPrefetchLinkAsync(path, "192.0.2.1", header)
+		embyPrefetchLinkAsync(path, "192.0.2.1", header, embyPrefetchPriorityHigh)
 		time.Sleep(50 * time.Millisecond)
 	}
 	// 给潜在的重复 goroutine 留出暴露时间
