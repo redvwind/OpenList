@@ -88,6 +88,9 @@ type embyMediaSource struct {
 	// Type=="Subtitle" 且 Index 等于该值的流，缺失就不请求歌词
 	DefaultSubtitleStreamIndex *int   `json:",omitempty"`
 	ItemId                     string `json:",omitempty"`
+	TranscodingUrl             string `json:",omitempty"`
+	TranscodingContainer       string `json:",omitempty"`
+	TranscodingSubProtocol     string `json:",omitempty"`
 }
 
 // embyMediaStream 对应官方 MediaStream，只填写客户端判定播放所需的最小字段。
@@ -107,6 +110,8 @@ type embyMediaStream struct {
 	Width                  int    `json:",omitempty"`
 	Height                 int    `json:",omitempty"`
 	DisplayTitle           string `json:",omitempty"`
+	Title                  string `json:",omitempty"`
+	Path                   string `json:",omitempty"`
 	Language               string `json:",omitempty"`
 	DeliveryMethod         string `json:",omitempty"`
 	DeliveryUrl            string `json:",omitempty"`

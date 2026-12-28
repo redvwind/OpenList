@@ -291,7 +291,8 @@ func embyAPIInner(c *gin.Context) {
 		// 外挂字幕直链：/Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}
 		embySubtitleStream(c, user, segs[1])
 	case len(lower) >= 3 && (lower[0] == "videos" || lower[0] == "audio") &&
-		(lower[2] == "stream" || strings.HasPrefix(lower[2], "stream.") || lower[2] == "universal"):
+		(lower[2] == "stream" || strings.HasPrefix(lower[2], "stream.") || lower[2] == "universal" ||
+			lower[2] == "main.m3u8" || lower[2] == "master.m3u8"):
 		embyStream(c, user, segs[1], lower[0] == "audio")
 	case len(lower) == 3 && lower[0] == "audio" && lower[2] == "lyrics":
 		embyLyrics(c, user, segs[1])

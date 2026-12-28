@@ -310,7 +310,9 @@ func TestSynthesizeEmbyStreams(t *testing.T) {
 		t.Fatalf("streams = %+v", streams)
 	}
 	streams = synthesizeEmbyStreams("爸爸去哪儿 - S01E01 - 第1集.mp4", "mp4")
-	if streams[0].Codec != "h264" || streams[1].Codec != "aac" || streams[1].Index != 1 {
+	if streams[0].Codec != "h264" || streams[1].Codec != "aac" || streams[1].Index != 1 ||
+		streams[0].Width != 1920 || streams[0].Height != 1080 || streams[0].BitRate == 0 ||
+		streams[1].BitRate == 0 || streams[1].SampleRate == 0 {
 		t.Fatalf("streams = %+v", streams)
 	}
 }

@@ -117,6 +117,17 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	}
 	playback := lib.resolvePlayback(id, target, embyRequestedMediaSourceID(c))
 	sources := playback.sources(c, id, true)
+	if strings.EqualFold(c.Query("EnableDirectPlay"), "false") {
+		// 客户端已判定不能直连、期望转码源：本服务无转码，把直链
+		// 作为 TranscodingUrl 下发，播放器核心按真实容器解码，
+		// 避免它自行拼 main.m3u8 得到 404 后报获取播放地址失败。
+		for i := range sources {
+			sources[i].SupportsTranscoding = true
+			sources[i].TranscodingUrl = sources[i].DirectStreamUrl
+			sources[i].TranscodingContainer = sources[i].Container
+			sources[i].TranscodingSubProtocol = "http"
+		}
+	}
 	// 后台预取默认版本直链，点播放时直接命中驱动缓存
 	embyPrefetchDefaultLink(c, playback.defaultTarget)
 	if len(sources) == 0 {
@@ -257,6 +268,11 @@ func buildEmbyMediaSourceWithBatch(c *gin.Context, id string, target *embyPlayTa
 	}
 	// 默认音轨 = 文件 default 轨（无标记时第一条），显式下发
 	// DefaultAudioStreamIndex，避免客户端按语言偏好强行选 chi 等配音轨。
+	if source.Bitrate == 0 {
+		for _, st := range source.MediaStreams {
+			source.Bitrate += st.BitRate
+		}
+	}
 	applyDefaultAudioStream(&source)
 	if isAudio {
 		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）

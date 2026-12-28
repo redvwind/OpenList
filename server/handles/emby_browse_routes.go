@@ -441,9 +441,45 @@ func embyShows(c *gin.Context, user *model.User, segs, lower []string, method st
 		for _, ep := range lib.episodesOf(key, season) {
 			items = append(items, lib.episodeItem(ep))
 		}
+		embyAttachEpisodeSources(c, lib, items)
 		c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
 	default:
 		embyNotFound(c)
+	}
+}
+
+// embyAttachEpisodeSources 给剧集列表条目补 MediaSources/MediaStreams。
+// Filmly 在剧集页点播放时直接用 Episodes/NextUp 返回的条目判定可播性
+// （请求里明确带 Fields=...,MediaSources,...），此前这里恒为空数组，
+// 客户端在本地就报「获取播放地址失败」、根本不发 PlaybackInfo。
+// 字幕只带仓库批量结果（一次 DB 查询），不逐集列目录；目录外挂仍由
+// 详情/PlaybackInfo 探测。
+func embyAttachEpisodeSources(c *gin.Context, lib *embyLibrary, items []*embyItem) {
+	targets := make([]*embyPlayTarget, len(items))
+	paths := make([]string, 0, len(items))
+	for i, item := range items {
+		if target, ok := lib.playTarget(item.Id); ok {
+			targets[i] = target
+			paths = append(paths, target.RawPath)
+		}
+	}
+	batch := loadSubtitleBatch(paths, false)
+	for i, item := range items {
+		target := targets[i]
+		if target == nil {
+			continue
+		}
+		source := buildEmbyMediaSourceWithBatch(c, item.Id, target, false, batch)
+		if subs := batch.tracks[model.SubtitlePathHash(target.RawPath)]; len(subs) > 0 {
+			appendExternalSubtitleStreams(&source, subs, item.Id, embyRequestToken(c))
+			applyDefaultSubtitleStream(&source)
+		}
+		item.MediaSources = []embyMediaSource{source}
+		item.MediaSourceCount = 1
+		item.MediaStreams = append([]embyMediaStream(nil), source.MediaStreams...)
+		if item.RunTimeTicks == 0 {
+			item.RunTimeTicks = source.RunTimeTicks
+		}
 	}
 }
 
@@ -488,6 +524,7 @@ func embyNextUp(c *gin.Context, lib *embyLibrary) {
 			items = append(items, lib.episodeItem(eps[0]))
 		}
 	}
+	embyAttachEpisodeSources(c, lib, items)
 	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items)})
 }
 

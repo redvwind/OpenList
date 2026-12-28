@@ -165,11 +165,15 @@ func subtitleDisplayTitle(lang, fileName string) string {
 func subtitleCodec(ext string) string {
 	switch strings.ToLower(ext) {
 	case "srt", "sub":
-		return "subrip"
+		// 外挂字幕 Codec 用扩展名口径（官方 Emby/Jellyfin 外挂 SRT 为
+		// "srt"，内嵌轨才是 ffprobe 的 "subrip"）。Filmly 按 Codec
+		// 白名单建外挂字幕菜单并拼 Stream.{codec}，给 subrip 时
+		// 字幕取流 200 却不进菜单。
+		return "srt"
 	case "ass", "ssa":
 		return "ass"
 	case "vtt":
-		return "webvtt"
+		return "vtt"
 	default:
 		return strings.ToLower(ext)
 	}
@@ -478,6 +482,8 @@ func appendExternalSubtitleStreams(source *embyMediaSource, subs []externalSubti
 			Codec:                  subtitleCodec(sub.Ext),
 			Language:               sub.Language,
 			DisplayTitle:           sub.DisplayTitle,
+			Title:                  sub.DisplayTitle,
+			Path:                   sub.FileName,
 			IsExternal:             true,
 			IsTextSubtitleStream:   true,
 			SupportsExternalStream: true,
