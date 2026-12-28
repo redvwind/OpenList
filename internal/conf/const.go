@@ -200,7 +200,8 @@ const (
 	MediaEmbyHidePublicUsers   = "media_emby_hide_public_users"       // Emby /Users/Public 隐藏用户列表（新安装默认开启）
 	MediaEmbyRequireImageTag   = "media_emby_require_image_tag"       // 匿名取图必须提供有效 tag（默认关闭）
 	MediaEmbyDisableAdminLogin = "media_emby_disable_admin_login"     // Emby 禁止 admin 账号认证（默认关闭）
-	MediaLazyReceiveBase       = "media_lazy_receive_base"            // Emby lazy receive 落盘根目录（位于 115 Open 挂载下）
+	MediaLazyReceiveBase       = "media_lazy_receive_base"            // Emby lazy receive 落盘根目录
+	MediaLazyCIDCache          = "media_lazy_cid_cache"               // lazy receive 祖先目录 cid 缓存（JSON，内部状态）
 	Media115OpsMount           = "media_115_ops_mount"                // 115 cookie 挂载路径（原生转存与秒传使用）
 	MediaSubsonicEnabled       = "media_subsonic_enabled"             // OpenSubsonic API 开关
 	MediaSubsonicProxyStream   = "media_subsonic_proxy_stream"        // Subsonic 播放是否强制代理（兼容不跟随 302 的客户端）

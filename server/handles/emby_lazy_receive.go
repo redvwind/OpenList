@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	stdpath "path"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	log "github.com/sirupsen/logrus"
@@ -338,7 +340,60 @@ var lazyParentCIDCache = struct {
 	expiry time.Time
 })}
 
+var lazyParentCIDLoadOnce sync.Once
+var lazyParentCIDSaveTimer *time.Timer
+
+// 祖先 cid 跨重启持久化：重启后首播否则要逐级列目录重建缓存
+// （实测冷缓存解析 3.3s），cid 本身长期稳定，目录被删时
+// receive 失败路径会清缓存并同步持久化。
+func lazyParentCIDLoad() {
+	raw := setting.GetStr(conf.MediaLazyCIDCache)
+	if raw == "" {
+		return
+	}
+	var entries map[string]string
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return
+	}
+	lazyParentCIDCache.Lock()
+	defer lazyParentCIDCache.Unlock()
+	for k, cid := range entries {
+		if cid != "" {
+			lazyParentCIDCache.entries[k] = struct {
+				cid    string
+				expiry time.Time
+			}{cid, time.Now().Add(lazyParentCIDTTL)}
+		}
+	}
+}
+
+func lazyParentCIDPersistLocked() {
+	if lazyParentCIDSaveTimer != nil {
+		lazyParentCIDSaveTimer.Stop()
+	}
+	lazyParentCIDSaveTimer = time.AfterFunc(2*time.Second, func() {
+		lazyParentCIDCache.Lock()
+		entries := make(map[string]string, len(lazyParentCIDCache.entries))
+		for k, e := range lazyParentCIDCache.entries {
+			entries[k] = e.cid
+		}
+		lazyParentCIDCache.Unlock()
+		data, err := json.Marshal(entries)
+		if err != nil {
+			return
+		}
+		_ = op.SaveSettingItem(&model.SettingItem{
+			Key:   conf.MediaLazyCIDCache,
+			Value: string(data),
+			Type:  conf.TypeText,
+			Group: model.SINGLE,
+			Flag:  model.PRIVATE,
+		})
+	})
+}
+
 func lazyParentCIDGet(parent string) (string, bool) {
+	lazyParentCIDLoadOnce.Do(lazyParentCIDLoad)
 	lazyParentCIDCache.Lock()
 	defer lazyParentCIDCache.Unlock()
 	e, ok := lazyParentCIDCache.entries[parent]
@@ -366,12 +421,14 @@ func lazyParentCIDPut(parent, cid string) {
 		cid    string
 		expiry time.Time
 	}{cid, time.Now().Add(lazyParentCIDTTL)}
+	lazyParentCIDPersistLocked()
 }
 
 func lazyParentCIDDelete(parent string) {
 	lazyParentCIDCache.Lock()
 	defer lazyParentCIDCache.Unlock()
 	delete(lazyParentCIDCache.entries, parent)
+	lazyParentCIDPersistLocked()
 }
 
 func lazyReceiveAttempt(ctx context.Context, rawPath, dstPath, shareCode, receiveCode, fileName string, deps lazyReceiveDeps) (string, model.Obj, error) {
