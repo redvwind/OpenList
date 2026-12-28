@@ -316,17 +316,36 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		return
 	}
 	playPath := target.RawPath
+	var landedObj model.Obj
 	// 115 Share 挂载只支持列表，直链会 50029；取流前先 lazy receive 到 115 Open 网盘，
 	// 再用落盘路径走原有直链逻辑；预取通常已提前落盘，此处为兜底。
 	if storage, _, err := op.GetStorageAndActualPath(target.RawPath); err == nil {
 		if share, isShare := storage.(*share115.Pan115Share); isShare {
-			receivedPath, err := ensureEmbyLazyReceive(c.Request.Context(), target.RawPath, share)
+			receivedPath, obj, err := ensureEmbyLazyReceiveWithObj(c.Request.Context(), target.RawPath, share)
+			landedObj = obj
 			if err != nil {
 				// 转存/落盘失败直接返回明确错误，不回落到分享直链（必 50029）。
 				c.JSON(http.StatusBadGateway, gin.H{"Error": err.Error()})
 				return
 			}
 			playPath = receivedPath
+		}
+	}
+	if landedObj != nil {
+		// 凭落盘对象直接向 115 驱动取链：fs.Link 按路径走时 op 目录
+		// 缓存冷则逐级列目录（每级一次 115 调用），首播再等数秒。
+		if ops, err := media115OpsStorage(); err == nil {
+			if link, err := ops.Link(c.Request.Context(), landedObj, model.LinkArgs{
+				IP:       c.ClientIP(),
+				Header:   c.Request.Header,
+				Redirect: true,
+			}); err == nil && link.URL != "" {
+				defer link.Close()
+				c.Header("Referrer-Policy", "no-referrer")
+				c.Header("Cache-Control", "max-age=0, no-cache, no-store, must-revalidate")
+				c.Redirect(http.StatusFound, link.URL)
+				return
+			}
 		}
 	}
 	if storage, err := fs.GetStorage(playPath, &fs.GetStoragesArgs{}); err == nil && !common.ShouldProxy(storage, stdpath.Base(playPath)) {

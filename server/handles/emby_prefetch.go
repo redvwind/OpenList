@@ -70,8 +70,9 @@ var (
 	// 正在执行的任务（供高优先级取消低优先级），由 embyPrefetchQueueMu 保护
 	embyPrefetchRunningCancel   context.CancelFunc
 	embyPrefetchRunningPriority int
+	embyPrefetchRunningPath     string
 	// 可替换以便单测
-	embyPrefetchLazyReceive = ensureEmbyLazyReceive
+	embyPrefetchLazyReceive = ensureEmbyLazyReceiveWithObj
 	embyPrefetchLink        = func(ctx context.Context, path string, args model.LinkArgs) error {
 		link, _, err := fs.Link(ctx, path, args)
 		if err != nil {
@@ -166,9 +167,11 @@ func embyPrefetchLinkAsync(path, ip string, header http.Header, priority int) {
 			kept = append(kept, job)
 		}
 		embyPrefetchQueue = kept
-	} else if embyPrefetchRunningCancel != nil && embyPrefetchRunningPriority < embyPrefetchPriorityHigh {
+	} else if embyPrefetchRunningCancel != nil &&
+		(embyPrefetchRunningPriority < embyPrefetchPriorityHigh || embyPrefetchRunningPath != path) {
 		// 高优先级（明确播放意图）到达：取消正在执行的低优先级预取，
-		// 立刻让出 worker 与 115 限速配额，不等它取链完成。
+		// 或目标已变的推测性预取（如剧集页预取首集、用户改播其他集），
+		// 立刻让出 worker 与 115 限速配额，不等它取链/转存完成。
 		embyPrefetchRunningCancel()
 	}
 	if len(embyPrefetchQueue) >= embyPrefetchMaxPending {
@@ -225,10 +228,12 @@ func embyPrefetchWorker() {
 		ctx, cancel := context.WithCancel(context.Background())
 		embyPrefetchRunningCancel = cancel
 		embyPrefetchRunningPriority = job.priority
+		embyPrefetchRunningPath = job.path
 		embyPrefetchQueueMu.Unlock()
 		err := embyPrefetchRun(ctx, job)
 		embyPrefetchQueueMu.Lock()
 		embyPrefetchRunningCancel = nil
+		embyPrefetchRunningPath = ""
 		embyPrefetchQueueMu.Unlock()
 		cancel()
 		if err != nil {
@@ -278,11 +283,23 @@ func embyPrefetchRun(parent context.Context, job embyPrefetchJob) error {
 	ctx, cancel := context.WithTimeout(parent, embyPrefetchTimeout)
 	defer cancel()
 	if share != nil {
-		landed, err := embyPrefetchLazyReceive(ctx, path, share)
+		landed, obj, err := embyPrefetchLazyReceive(withLazyPriority(ctx, lazyPriorityPrefetch), path, share)
 		if err != nil {
 			return err
 		}
 		path = landed
+		if obj != nil {
+			// 凭落盘对象直接取链，跳过 fs.Link 按路径逐级列目录。
+			if ops, err := media115OpsStorage(); err == nil {
+				link, err := ops.Link(ctx, obj, model.LinkArgs{IP: ip, Header: header, Redirect: true})
+				if err == nil {
+					if link != nil {
+						defer link.Close()
+					}
+					return nil
+				}
+			}
+		}
 	}
 	return embyPrefetchLink(ctx, path, model.LinkArgs{
 		IP:       ip,
