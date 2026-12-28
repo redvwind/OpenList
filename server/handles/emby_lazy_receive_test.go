@@ -24,19 +24,19 @@ func TestLazyReceiveTargetPath(t *testing.T) {
 			name:      "nested",
 			shareCode: "abc123",
 			rawPath:   "/115/share-mount/电影/2024/片名.mkv",
-			want:      "/115/_Inbox/lazy-receive/abc123/电影/2024/片名.mkv",
+			want:      "/115/_Inbox/lazy-receive/abc123/f12b3cd80fcd0628/片名.mkv",
 		},
 		{
 			name:      "root file",
 			shareCode: "abc123",
 			rawPath:   "/115/share-mount/movie.mkv",
-			want:      "/115/_Inbox/lazy-receive/abc123/movie.mkv",
+			want:      "/115/_Inbox/lazy-receive/abc123/cdb4ee2aea69cc6a/movie.mkv",
 		},
 		{
 			name:      "special chars preserved",
 			shareCode: "abc123",
 			rawPath:   "/115/share-mount/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
-			want:      "/115/_Inbox/lazy-receive/abc123/A B/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
+			want:      "/115/_Inbox/lazy-receive/abc123/fea4c5ce720c1d6a/Movie [2024] (1080p) #1 & 100% + 'x'.mkv",
 		},
 	}
 	for _, tc := range cases {
@@ -91,7 +91,7 @@ func testLazyReceiveDeps(received *atomic.Bool, receiveCalls *atomic.Int32, rece
 func TestLazyReceiveFileConcurrentDedupe(t *testing.T) {
 	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.mkv"
-	want := "/115/_Inbox/lazy-receive/cc1/dir/file.mkv"
+	want := "/115/_Inbox/lazy-receive/cc1/2b64c6d9afd8a34e/file.mkv"
 
 	var received atomic.Bool
 	var receiveCalls atomic.Int32
@@ -177,7 +177,7 @@ func TestLazyReceiveFileFailureNotCached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second lazyReceiveFile() error = %v, want success", err)
 	}
-	want := "/115/_Inbox/lazy-receive/cc2/dir/file.mkv"
+	want := "/115/_Inbox/lazy-receive/cc2/2b64c6d9afd8a34e/file.mkv"
 	if got != want {
 		t.Errorf("second lazyReceiveFile() = %q, want %q", got, want)
 	}
@@ -189,7 +189,7 @@ func TestLazyReceiveFileFailureNotCached(t *testing.T) {
 func TestLazyReceiveFileReusesExisting(t *testing.T) {
 	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.mkv"
-	want := "/115/_Inbox/lazy-receive/cc3/dir/file.mkv"
+	want := "/115/_Inbox/lazy-receive/cc3/2b64c6d9afd8a34e/file.mkv"
 
 	var received atomic.Bool
 	received.Store(true)
@@ -234,7 +234,7 @@ func TestLazyReceiveFallbackViaOpsMount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lazyReceiveFile() error = %v", err)
 	}
-	want := "/115-ops/MuseMedia/_Inbox/lazy-receive/cc4/dir/file.mkv"
+	want := "/115-ops/MuseMedia/_Inbox/lazy-receive/cc4/2b64c6d9afd8a34e/file.mkv"
 	if got != want {
 		t.Errorf("lazyReceiveFile() = %q, want %q", got, want)
 	}
@@ -257,7 +257,7 @@ func TestLazyReceiveFallbackCookieOnly(t *testing.T) {
 func TestLazyReceiveLandedCaseVariant(t *testing.T) {
 	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.MP4"
-	want := "/115/_Inbox/lazy-receive/cc5/dir/file.mp4"
+	want := "/115/_Inbox/lazy-receive/cc5/2b64c6d9afd8a34e/file.mp4"
 
 	var received atomic.Bool
 	var receiveCalls atomic.Int32
@@ -291,7 +291,7 @@ func TestLazyReceiveLandedCaseVariant(t *testing.T) {
 func TestLazyReceiveReusesLandedCaseVariant(t *testing.T) {
 	const mount = "/115/share-mount"
 	rawPath := mount + "/dir/file.MP4"
-	want := "/115/_Inbox/lazy-receive/cc6/dir/file.mp4"
+	want := "/115/_Inbox/lazy-receive/cc6/2b64c6d9afd8a34e/file.mp4"
 
 	var received atomic.Bool
 	var receiveCalls atomic.Int32
@@ -315,5 +315,37 @@ func TestLazyReceiveReusesLandedCaseVariant(t *testing.T) {
 	}
 	if n := receiveCalls.Load(); n != 1 {
 		t.Errorf("shareReceive called %d times for landed variant, want 1 (fast path)", n)
+	}
+}
+
+type fakeLazyDirLister struct {
+	children map[string][]model.Obj
+	made     []string
+}
+
+func (f *fakeLazyDirLister) List(ctx context.Context, dir model.Obj, args model.ListArgs) ([]model.Obj, error) {
+	return f.children[dir.GetID()], nil
+}
+
+func (f *fakeLazyDirLister) MakeDir(ctx context.Context, parentDir model.Obj, dirName string) (model.Obj, error) {
+	f.made = append(f.made, parentDir.GetID()+"/"+dirName)
+	obj := &model.Object{ID: "cid-" + dirName, Name: dirName, IsFolder: true}
+	f.children[parentDir.GetID()] = append(f.children[parentDir.GetID()], obj)
+	return obj, nil
+}
+
+// 落盘父目录按 cid 逐级解析：已有目录只列一次父目录，
+// 缺失目录按 cid 直接创建，不走路径递归。
+func TestFindOrMakeChildDir(t *testing.T) {
+	fake := &fakeLazyDirLister{children: map[string][]model.Obj{
+		"root": {&model.Object{ID: "cid-exists", Name: "exists", IsFolder: true}},
+	}}
+	cid, err := findOrMakeChildDir(context.Background(), fake, "root", "exists")
+	if err != nil || cid != "cid-exists" || len(fake.made) != 0 {
+		t.Fatalf("existing dir: cid=%q err=%v made=%v", cid, err, fake.made)
+	}
+	cid, err = findOrMakeChildDir(context.Background(), fake, "root", "newdir")
+	if err != nil || cid != "cid-newdir" || len(fake.made) != 1 {
+		t.Fatalf("new dir: cid=%q err=%v made=%v", cid, err, fake.made)
 	}
 }
