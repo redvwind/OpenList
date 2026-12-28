@@ -1,14 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: 问题和讨论
-    url: https://github.com/OpenListTeam/OpenList/discussions
-    about: 讨论、问题、想法等
-  - name: Questions & Discussions
-    url: https://github.com/OpenListTeam/OpenList/discussions
-    about: Discuss issues, ideas, etc.
-  - name: 即时聊天
-    url: https://t.me/OpenListTeam
-    about: 与我们聊天
-  - name: Chat
-    url: https://t.me/OpenListTeam
-    about: Chat with us
+  - name: 分支问题 / Fork questions
+    url: https://github.com/redvwind/OpenList/issues
+    about: 请先搜索本分支已有的问题。Search existing fork issues first.
+  - name: 私密报告漏洞 / Private vulnerability report
+    url: https://github.com/redvwind/OpenList/security/advisories/new
+    about: 请勿公开漏洞细节。Keep vulnerability details private.

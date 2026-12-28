@@ -1,5 +1,7 @@
 # 手动部署教程
 
+当前稳定版为 [v4.3.1](https://github.com/redvwind/OpenList/releases/tag/v4.3.1)。可单挂 115 Cloud Cookie 到 `/115`，设置 `media_115_ops_mount=/115`。旧版 v4.3.0 秒传回退须另挂 115 Open。
+
 选 **Docker（推荐）**、二进制包或源码构建。先在受控网络启动，再初始化和试播。对外访问需配置 HTTPS。也可用 [AI 辅助部署](DEPLOY-AI.md)。部署后见[使用教程](USAGE.md)，设置和接口见[分支指南](FORK.md)。
 
 ## 0. 准备
@@ -11,15 +13,19 @@
 
 ## 1. 方式一：Docker（推荐）
 
-需要已安装 Docker 和 Docker Compose。
+需要已安装 Docker 和 Docker Compose。以下命令用于新安装。
+
+**从旧 Compose 迁移**。先停服务并备份原来由 root 写入的 `/etc/openlist`。把目录内容（含隐藏文件）复制到空的 `./data`，核对路径后执行 `sudo chown -R 1001:1001 ./data`，再启动并检查原有配置和媒体库。
 
 ```bash
 mkdir -p ~/openlist/data
 cd ~/openlist
+sudo chown 1001:1001 ./data
 cat > compose.yaml <<'EOF'
 services:
   openlist:
-    image: ghcr.io/redvwind/openlist:v4.3.0
+    image: ghcr.io/redvwind/openlist:v4.3.1
+    user: "1001:1001"
     restart: unless-stopped
     ports:
       - "127.0.0.1:5244:5244"
@@ -32,9 +38,9 @@ docker compose up -d
 docker compose logs -f   # 看到启动日志后 Ctrl-C 退出，容器继续运行
 ```
 
-- 默认只绑 `127.0.0.1`。用第 4 节的反向代理提供 HTTPS。仅在局域网使用时可改为 `"5244:5244"`。
+- 默认只绑 `127.0.0.1`。用第 4 节的反向代理提供 HTTPS。局域网直连时只绑定指定的内网地址。
 - 容器用户须能读写 `data`。权限报错时先 `chown` 或调整目录权限。持久化和备份见第 6 节。
-- 固定标签 `v4.3.0` 便于控制升级时机。可用版本见[安装与发布指南](RELEASING.md)。若镜像尚未发布、未公开或拉取失败，改用二进制包或源码。
+- 固定标签 `v4.3.1` 便于控制升级时机。可用版本见[安装与发布指南](RELEASING.md)。若镜像尚未发布、未公开或拉取失败，改用二进制包或源码。
 
 ```bash
 curl -s http://127.0.0.1:5244/ping        # 应返回 pong
@@ -108,7 +114,7 @@ emby.example.com {
 
 1. 在受控网络打开 `http://127.0.0.1:5244`（或你的域名），按向导创建管理员账号，立即改强密码并妥善保存。
 2. 添加存储挂载（管理端「存储」）：
-   - `/115`：115 Cloud Cookie 驱动，一个挂载完成浏览、扫描、取直链、分享转存和秒传；建议用平时不用的登录方式（如小程序）获取 Cookie，避免与日常登录互相踢下线。把设置 `media_115_ops_mount` 改为 `/115`。
+   - v4.3.1 的 `/115`：115 Cloud Cookie 驱动，一个挂载完成浏览、扫描、取直链、分享转存和秒传；建议用平时不用的登录方式（如小程序）获取 Cookie，避免与日常登录互相踢下线。把设置 `media_115_ops_mount` 改为 `/115`。
    - `/quark`：夸克/UC 驱动（按需）。
    详见[使用教程第二节](USAGE.md#二配置挂载媒体库和客户端)。
 3. 在网盘里建好目录结构，例如 `/115/Media/Movies`、`TV`、`Anime`、`Variety`，并预建转存收件目录（如 `/115/Inbox`，放在扫描路径之外）。
@@ -116,6 +122,8 @@ emby.example.com {
 5. 安全设置（建议）：开启 `media_emby_hide_public_users`（隐藏公开用户列表）、`media_emby_require_image_tag`（匿名取图必须带 tag，与 Emby 官方行为一致）、`media_emby_disable_admin_login`（禁止管理员从 Emby 入口登录）。各项含义见[分支指南：本分支新增设置](FORK.md#本分支新增设置)。
 6. 创建一个普通用户（不要用管理员看片），授予媒体库访问权限。
 7. Emby 客户端（Moonfin、Filmly、CapyPlayer 等）添加服务器：地址 `https://<你的域名>/@emby`，用普通用户登录。应能看到电影 / 电视剧 / 动漫 / 综艺四库；随便打开一部已入库影片实际播放并拖动进度，确认画面、声音、字幕都正常。
+
+测试 Filmly 时，请检查直接播放、媒体源和外挂字幕。115 Share 的剧集列表和播放信息请求可能在播放前触发转存，占用网盘空间。
 
 ## 6. 备份、升级与回滚
 
@@ -132,7 +140,7 @@ emby.example.com {
 | 客户端能登录但看不到库 | `media_enabled` / `media_emby_enabled` 是否开启、扫描路径是否添加并扫完、普通用户权限 |
 | 能浏览不能播放 | 反向代理是否吞掉 302/Range；先绕过代理在本机直连验证，再逐层排查 |
 | 海报空白 | 开了 `media_emby_require_image_tag` 后个别自拼 URL 的客户端会缺图；换客户端或暂时关闭该设置 |
-| 分享转存失败 | 目标目录是否预建且可写、`/115` Cookie 是否失效（重新扫码登录）、分享链接与提取码是否正确 |
+| 分享转存失败 | 目标目录是否预建且可写、Cookie 挂载是否失效（重新扫码登录）、分享链接与提取码是否正确 |
 | 刮削不到元数据 | TMDB 密钥、文件命名是否含年份或 `{tmdb-123}` 标记、媒体类型是否归对库 |
 
 更多细节见[分支指南](FORK.md)和[使用教程](USAGE.md)。仅使用自己的账号和来源合法、获准使用的内容，遵守各服务条款。
