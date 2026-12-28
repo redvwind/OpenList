@@ -24,23 +24,46 @@ import (
 //   - 只预取默认版本（多版本排序第一名，或客户端指定的 MediaSourceId）；
 //   - 同一路径+UA 在缓存有效期内只预取一次（去重表）；
 //   - 全局串行 + 最小间隔，队列满直接丢弃，绝不堆积；
-//   - 115 Share 挂载在详情/PlaybackInfo 阶段后台 lazy receive + 预取落盘直链，
-//     避免首播取流同步等待落盘超过客户端超时（Filmly 约 10 秒报网络异常）；
+//   - 115 Share 挂载只在明确播放意图（剧集页 Episodes/NextUp、PlaybackInfo）
+//     后台 lazy receive + 预取落盘直链；详情批量拉取不触发转存，避免
+//     Filmly 浏览时几十个详情把 115 的 1 rps 配额挤爆、真播放排队超时；
+//   - 预取单 worker 串行 + 优先级队列：高优先级（播放意图）插队到
+//     排队中的低优先级之前，队列满丢低优先级，绝不并发轰 115；
 //   - 代理型存储不预取（直链不走 302，预取无收益）。
 const (
 	embyPrefetchDedupeTTL  = 20 * time.Minute // 略短于 115 直链缓存 25 分钟
 	embyPrefetchFailTTL    = 2 * time.Minute
 	embyPrefetchMinGap     = 1100 * time.Millisecond // 115 驱动限速 1 次/秒
 	embyPrefetchTimeout    = 60 * time.Second        // 含分享挂载 lazy receive 落盘等待
-	embyPrefetchMaxPending = 4
+	embyPrefetchMaxPending = 8
 	embyPrefetchMaxSeen    = 4096
 )
 
+// 预取优先级：详情浏览为低（分享挂载直接跳过），剧集页/PlaybackInfo 为高。
+const (
+	embyPrefetchPriorityLow = iota
+	embyPrefetchPriorityHigh
+)
+
+type embyPrefetchJob struct {
+	path     string
+	ip       string
+	header   http.Header
+	key      string
+	reserved time.Time
+	priority int
+	seq      uint64
+}
+
 var (
 	embyPrefetchSeen    = prefetchCache{entries: make(map[string]time.Time)} // key: path + "\x00" + UA -> 过期时间 (time.Time)
-	embyPrefetchSlots   = make(chan struct{}, embyPrefetchMaxPending)
 	embyPrefetchGapMu   sync.Mutex
 	embyPrefetchLastRun time.Time
+	embyPrefetchQueueMu sync.Mutex
+	embyPrefetchQueue   []embyPrefetchJob
+	embyPrefetchWake    = make(chan struct{}, 1)
+	embyPrefetchSeq     uint64
+	embyPrefetchOnce    sync.Once
 	// 可替换以便单测
 	embyPrefetchLazyReceive = ensureEmbyLazyReceive
 	embyPrefetchLink        = func(ctx context.Context, path string, args model.LinkArgs) error {
@@ -56,7 +79,7 @@ var (
 )
 
 // embyPrefetchDefaultLink 异步预取默认版本直链；任何不适合预取的情况直接跳过。
-func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget) {
+func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget, priority int) {
 	if def == nil || def.Item == nil || def.RawPath == "" {
 		return
 	}
@@ -71,7 +94,7 @@ func embyPrefetchDefaultLink(c *gin.Context, def *embyPlayTarget) {
 	if ua != "" {
 		header.Set("User-Agent", ua)
 	}
-	embyPrefetchLinkAsync(def.RawPath, c.ClientIP(), header)
+	embyPrefetchLinkAsync(def.RawPath, c.ClientIP(), header, priority)
 }
 
 type prefetchCache struct {
@@ -108,31 +131,84 @@ func (cache *prefetchCache) Delete(key string) {
 	delete(cache.entries, key)
 }
 
-func embyPrefetchLinkAsync(path, ip string, header http.Header) {
+func embyPrefetchLinkAsync(path, ip string, header http.Header, priority int) {
+	// 分享挂载的低优先级（详情批量拉取）不预取：转存要占 115 配额，
+	// 浏览几十个条目就会把真播放的 lazy receive 挤到客户端超时之后。
+	if priority < embyPrefetchPriorityHigh {
+		if storage, _, err := op.GetStorageAndActualPath(path); err == nil {
+			if _, isShare := storage.(*share115.Pan115Share); isShare {
+				return
+			}
+		}
+	}
 	ua := header.Get("User-Agent")
 	key := path + "\x00" + ua
-	// 队列满时不占去重位，也不触发清理。
-	select {
-	case embyPrefetchSlots <- struct{}{}:
-	default:
-		return
-	}
 	now := time.Now()
 	if !embyPrefetchSeen.reserve(key, now) {
-		<-embyPrefetchSlots
 		return
 	}
-	go func() {
-		defer func() { <-embyPrefetchSlots }()
-		if err := embyPrefetchRun(path, ip, header); err != nil {
+	embyPrefetchQueueMu.Lock()
+	if len(embyPrefetchQueue) >= embyPrefetchMaxPending {
+		// 队列满：高优先级顶掉最旧的低优先级，低优先级直接丢弃。
+		dropped := false
+		if priority >= embyPrefetchPriorityHigh {
+			for i, job := range embyPrefetchQueue {
+				if job.priority < embyPrefetchPriorityHigh {
+					embyPrefetchSeen.Delete(job.key)
+					embyPrefetchQueue = append(embyPrefetchQueue[:i], embyPrefetchQueue[i+1:]...)
+					dropped = true
+					break
+				}
+			}
+		}
+		if !dropped {
+			embyPrefetchQueueMu.Unlock()
+			embyPrefetchSeen.Delete(key)
+			return
+		}
+	}
+	embyPrefetchSeq++
+	embyPrefetchQueue = append(embyPrefetchQueue, embyPrefetchJob{
+		path: path, ip: ip, header: header, key: key,
+		reserved: now, priority: priority, seq: embyPrefetchSeq,
+	})
+	embyPrefetchQueueMu.Unlock()
+	embyPrefetchOnce.Do(func() { go embyPrefetchWorker() })
+	select {
+	case embyPrefetchWake <- struct{}{}:
+	default:
+	}
+}
+
+// embyPrefetchWorker 单 worker 串行执行预取：115 限速 1 rps，
+// 并发预取只会互相排队拖长每个 lazy receive；高优先级先于排队中的低优先级。
+func embyPrefetchWorker() {
+	for {
+		embyPrefetchQueueMu.Lock()
+		if len(embyPrefetchQueue) == 0 {
+			embyPrefetchQueueMu.Unlock()
+			<-embyPrefetchWake
+			continue
+		}
+		best := 0
+		for i, job := range embyPrefetchQueue {
+			if job.priority > embyPrefetchQueue[best].priority ||
+				(job.priority == embyPrefetchQueue[best].priority && job.seq < embyPrefetchQueue[best].seq) {
+				best = i
+			}
+		}
+		job := embyPrefetchQueue[best]
+		embyPrefetchQueue = append(embyPrefetchQueue[:best], embyPrefetchQueue[best+1:]...)
+		embyPrefetchQueueMu.Unlock()
+		if err := embyPrefetchRun(job.path, job.ip, job.header); err != nil {
 			embyPrefetchSeen.mu.Lock()
-			if embyPrefetchSeen.entries[key] == now.Add(embyPrefetchDedupeTTL) {
-				embyPrefetchSeen.entries[key] = time.Now().Add(embyPrefetchFailTTL)
+			if embyPrefetchSeen.entries[job.key] == job.reserved.Add(embyPrefetchDedupeTTL) {
+				embyPrefetchSeen.entries[job.key] = time.Now().Add(embyPrefetchFailTTL)
 			}
 			embyPrefetchSeen.mu.Unlock()
-			log.Debugf("emby prefetch link %s failed: %v", path, err)
+			log.Debugf("emby prefetch link %s failed: %v", job.path, err)
 		}
-	}()
+	}
 }
 
 func embyPrefetchRun(path, ip string, header http.Header) error {

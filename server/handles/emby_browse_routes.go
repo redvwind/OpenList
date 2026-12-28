@@ -148,7 +148,7 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 		// 无 media_info 时的推断轨道也由同一构造路径生成。
 		sources := playback.sources(c, id, true)
 		// 打开详情即后台预取默认版本直链（点进去通常会播放）
-		embyPrefetchDefaultLink(c, playback.defaultTarget)
+		embyPrefetchDefaultLink(c, playback.defaultTarget, embyPrefetchPriorityLow)
 		item.MediaSources = sources
 		item.MediaSourceCount = len(sources)
 		if len(sources) > 0 {
@@ -442,6 +442,14 @@ func embyShows(c *gin.Context, user *model.User, segs, lower []string, method st
 			items = append(items, lib.episodeItem(ep))
 		}
 		embyAttachEpisodeSources(c, lib, items)
+		// 剧集页打开即预取本季第一集（分享挂载含 lazy receive）：
+		// 用户停留选集的几秒就是落盘窗口，点播放时取流不再同步等转存。
+		// 只预取第一集，不整季转存；NextUp 预取的续播集由去重/优先级协调。
+		if len(items) > 0 {
+			if target, ok := lib.playTarget(items[0].Id); ok {
+				embyPrefetchDefaultLink(c, target, embyPrefetchPriorityHigh)
+			}
+		}
 		c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
 	default:
 		embyNotFound(c)
@@ -530,7 +538,7 @@ func embyNextUp(c *gin.Context, lib *embyLibrary) {
 	// 无 SeriesId 的全库 NextUp 不预取，避免浏览首页触发批量转存。
 	if seriesFilter != "" && len(items) > 0 {
 		if target, ok := lib.playTarget(items[0].Id); ok {
-			embyPrefetchDefaultLink(c, target)
+			embyPrefetchDefaultLink(c, target, embyPrefetchPriorityHigh)
 		}
 	}
 	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items)})
