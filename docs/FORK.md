@@ -8,7 +8,7 @@
 
 ## 部署与升级
 
-本分支沿用上游版本号继续递增，首个计划版本为 `v4.3.0`。镜像、二进制包和版本规则见[安装与发布指南](RELEASING.md)。
+[v4.3.1](https://github.com/redvwind/OpenList/releases/tag/v4.3.1) 已发布，本指南描述该版。旧版 v4.3.0 的 115 秒传回退需要在 `/115` 挂载 115 Open，原生转存使用同账号的 Cookie 挂载 `/115-ops`。镜像和二进制包见[安装与发布指南](RELEASING.md)。
 
 ### 快速检查干净安装
 
@@ -57,7 +57,7 @@ test -s public/dist/index.html && go build -o openlist .
 | `media_emby_hide_public_users` | `true`（新安装） | 两个入口的 `/Users/Public` 返回空列表，需手工输入用户名。升级保留原值，建议开启。关闭时也不列出管理员 |
 | `media_emby_require_image_tag` | `false` | 开启后匿名请求条目图片和固定媒体库封面须带有效 `tag`，部分客户端可能缺图。已认证请求不受影响 |
 | `media_emby_disable_admin_login` | `false` | 开启后两入口拒绝管理员登录及设备令牌、应用密钥认证，不影响 OpenList 管理登录。重新认证可验证 |
-| `media_lazy_receive_base` | `/115/_Inbox/lazy-receive` | 下次分享取流使用新的 VFS 落盘根目录，旧文件不会搬迁 |
+| `media_lazy_receive_base` | `/115/_Inbox/lazy-receive` | 下次分享预取或取流使用新的 VFS 落盘根目录，旧文件不会搬迁 |
 | `media_115_ops_mount` | `/115-ops` | 115 原生转存、秒传回退和按需转存使用的 Cookie 挂载。只用 cookie 时设为 `/115`；双挂载时填 ops 挂载。确保已加载并可写 |
 
 ## Emby 兼容层
@@ -97,6 +97,7 @@ test -s public/dist/index.html && go build -o openlist .
 - 支持与视频同名的 `.srt`、`.ass`、`.ssa`、`.vtt`、`.sub` 外挂字幕，支持语言后缀识别（简体/繁体中文、英语、日语、韩语等）。
 - 默认字幕优先级：外挂中文（简体优先于繁体）→ 内嵌中文轨 → 外挂任意字幕。
 - `DeliveryUrl` 使用相对路径，兼容 Moonfin 等会自行拼接服务器基址的客户端。
+- 上传和下发时将文本字幕统一为 UTF-8，处理 BOM，尝试识别 GB18030/GBK 和 Big5，并逐行修复混合编码。启发式判断可能出错，请保留原件并试播核对。
 - 字幕接口：`/Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}`。
 - **进程级字幕缓存**：按视频路径缓存外挂字幕发现结果（含空结果负缓存，默认 TTL 30 分钟）；列表路径只读缓存，详情/播放路径探测后回填，避免列表逐条列目录。
 
@@ -147,6 +148,7 @@ test -s public/dist/index.html && go build -o openlist .
 
 ### 浏览与客户端兼容
 
+- 为兼容 Filmly（网易爆米花），改进直接播放，补全字幕轨的 Codec 字段，让详情、剧集列表与 `PlaybackInfo` 的媒体源及轨道信息保持一致。客户端不带令牌也可获取外挂字幕正文，私有库请先阅读[访问边界](SECURITY-REVIEW.md#外挂字幕匿名访问)。
 - `/@emby` 和 `/@mediabrowser` 共用处理器。支持 `Emby` 与 `MediaBrowser` 两种 Authorization scheme。登录结果包含 `User`、`SessionInfo`、`AccessToken` 和 `ServerId`，会话中提供设备、客户端版本和播放能力。Resume 返回 `Items`、`TotalRecordCount` 与 `StartIndex`。取流与字幕地址使用相对路径。
 - 进程内快照按用户 ID、基础路径和角色隔离，最多 16 个范围，TTL 5 分钟。同范围并发请求复用构建。约每 2 秒按请求检查条目、扫描路径及媒体开关指纹。进度或收藏写入后刷新用户数据并清除相关子项缓存。
 - 列表未传 `Fields` 时保留原响应。指定后按需裁剪 `Overview`、`Path`、`Tags`、`Genres`、`ProviderIds` 和 `MediaSources` 等字段，保留核心标识和用户数据。客户端接受 gzip 时，符合条件的 GET 成功 JSON 响应达到 1024 字节才压缩，图片、取流、字幕、下载、重定向及已编码响应跳过。
@@ -156,7 +158,9 @@ test -s public/dist/index.html && go build -o openlist .
 - 115 Open 驱动按 `pickcode + User-Agent` 缓存直链（TTL 25 分钟），并设置 `Expiration` 让上层链接缓存命中；克隆缓存条目时保留剩余过期时间。
 - Emby 取流时优先直接 302 到网盘 CDN 直链，跳过签名 `/d/` 中转；解析失败时回落到签名直链。
 
-- 打开详情或请求 `PlaybackInfo` 时，后台预取默认或 `MediaSourceId` 指定版本的直链。跳过音乐、原盘镜像、115 Share 和需代理的存储。按路径和 User-Agent 去重 20 分钟（最多 4096 项，满时优先清理过期项），失败后短暂去重 2 分钟，同时最多保留 4 个任务，启动间隔至少 1.1 秒。队列满时放弃预取，实际播放仍可正常请求直链。
+- 预取默认版本或 `MediaSourceId` 指定版本的直链，跳过音乐、原盘镜像和需代理的存储。批量浏览详情时跳过 115 Share。
+- **播放前可能转存**。`Episodes`、`NextUp` 和 `PlaybackInfo` 可触发 115 Share 按需转存，再预取落盘文件的直链。即使未点播放也可能占用网盘空间。
+- 单个工作线程串行执行，启动间隔至少 1.1 秒，最多排队 8 项。上述播放请求优先于详情预取，队满时优先丢弃低优先级任务。按路径和 User-Agent 去重 20 分钟（最多 4096 项），失败后去重 2 分钟。
 
 ### 文件夹型电影
 
@@ -211,7 +215,7 @@ test -s public/dist/index.html && go build -o openlist .
 4. 轮询确认落盘（间隔 2.5 秒，超时 60 秒），随后使用落盘路径取 115 直链并 302。
 5. 同一 `shareCode|目标路径` 使用进程内 singleflight 去重；失败结果不缓存，下次请求可重试。
 
-- `PlaybackInfo` 会被客户端反复请求，按需转存只在实际取流时触发。转存或落盘失败会明确报错，不回落到分享直链。
+- 预取和实际取流共用已落盘路径缓存，有效期 30 分钟。实际取流时若转存或落盘失败，会明确报错，不回落到分享直链。
 - 需要已登录的 115 Cloud Cookie 挂载（默认落盘根在 `/115` 下）和可用的 115 Share 挂载。
 
 ## 已知限制
@@ -223,7 +227,7 @@ test -s public/dist/index.html && go build -o openlist .
 
 ## 合并记录
 
-本指南对应合并 PR #37 后的状态，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `4df9d8d`（2026-12-26 合并上游 6 个提交）。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
+本指南记录至 PR #54，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `4df9d8d`（2026-12-26 合并上游 6 个提交）。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
 
 ```bash
 git log --first-parent --oneline 4df9d8d..HEAD
@@ -246,6 +250,12 @@ git diff 4df9d8d..HEAD
 | #34–#35 | 分支指南基线对齐、端到端使用教程（USAGE.md） |
 | #36（2026-12-26 上游同步） | 合并上游 `b3061d8..4df9d8d` 共 6 个提交：net 临时容量压力不再误报 416、189pc 批量任务部分失败按错误处理、wopan 初始化时刷新过期令牌、smb/local 复制保留修改时间、rclone v1.76.1 与 bleve v2.6.4 依赖升级 |
 | #37 | 修复独立 AI 审计发现的问题，收紧用户查询、全库刷新和公开用户列表权限，增加匿名图片 tag 校验选项、出站地址检查和预取去重上限。详见[安全复核](SECURITY-REVIEW.md) |
+| #38–#39、#41 | 建立二进制与镜像发布流程，#39 发布 v4.3.0，#41 跳过 LoongArch ABI1 构建 |
+| #40、#42 | 补充部署教程，精简首页和使用说明 |
+| #43–#46 | 115 支持单 Cookie 挂载，修复按需转存挂载回退、目录刷新和落盘文件名大小写匹配 |
+| #47 | 上传和下发时统一字幕编码 |
+| #48–#51 | 兼容 Filmly 直放和匿名外挂字幕，补齐媒体源和轨道信息 |
+| #52–#54 | 115 Share 起播预取、落盘路径缓存、播放优先的串行队列 |
 
 ## 致谢
 

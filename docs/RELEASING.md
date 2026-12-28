@@ -1,13 +1,13 @@
 # 安装与发布
 
-本分支沿用上游版本号继续递增（仓库内已有上游 v0.x–v4.2.10 历史标签，独立小版本会撞名），首个分支版本为 `v4.3.0`，对应上游基点 `4df9d8d`。下列命令在对应版本发布后可用。升级前请按[部署与升级说明](FORK.md#部署与升级)备份数据和数据库。
+本分支沿用上游版本号继续递增（仓库内已有上游 v0.x–v4.2.10 历史标签，独立小版本会撞名），分支稳定版 [v4.3.1](https://github.com/redvwind/OpenList/releases/tag/v4.3.1) 已发布，对应上游基点 `4df9d8d`。未打标签的 release 模式构建可能显示最近的标签，请同时核对提交号。升级前请按[部署与升级说明](FORK.md#部署与升级)备份数据和数据库。
 
 ## Docker
 
 按需选择固定版本或随发布更新的 `latest`。
 
 ```bash
-docker pull ghcr.io/redvwind/openlist:v4.3.0
+docker pull ghcr.io/redvwind/openlist:v4.3.1
 docker pull ghcr.io/redvwind/openlist:latest
 ```
 
@@ -16,7 +16,10 @@ docker pull ghcr.io/redvwind/openlist:latest
 ```yaml
 services:
   openlist:
-    image: ghcr.io/redvwind/openlist:v4.3.0
+    image: ghcr.io/redvwind/openlist:v4.3.1
+    user: "1001:1001"
+    environment:
+      - TZ=Asia/Shanghai
     restart: unless-stopped
     ports:
       - "127.0.0.1:5244:5244"
@@ -39,7 +42,8 @@ tar -xzf openlist-linux-musl-amd64.tar.gz
 ## 维护者发布流程
 
 1. 确认目标提交已通过 PR 检查，仓库已启用 Actions。默认只使用内置 `GITHUB_TOKEN`。发布说明应列出分支变化、上游基点（当前为 `OpenListTeam/OpenList@4df9d8d`）、升级注意事项和[剩余风险](SECURITY-REVIEW.md)。同步上游升级补丁前，复核 [migrationVersion](../internal/bootstrap/patch.go) 和对应测试。分支版本高于上游 `v4.2.10` 迁移基线，升级补丁按序执行；migrationVersion 仅为可能的 v0.x 构建兜底。
-2. 在审核过的提交上创建并只推送本次标签，例如 `git tag v4.3.0` 和 `git push origin v4.3.0`。避免推送历史标签。两个发布工作流均匹配 `v数字.数字.数字`。
-3. 等待 [Release builds](../.github/workflows/release.yml) 暂存各平台压缩包，并等 [Docker 工作流](../.github/workflows/release_docker.yml) 推送版本标签和 `latest`。镜像在此时即更新，重跑旧标签也会覆盖 `latest`。首次发布在 GHCR 检查 `openlist` 包与仓库的关联，将可见性设为 Public，验证匿名拉取。
-4. 两项均成功后，在 GitHub Releases 选择已有标签，填写说明并手动发布正式版。仅保存草稿不会上传附件。`release.published` 触发上传任务，按标签和提交匹配成功的构建。若暂存产物已过期，先重跑该标签的二进制构建，再重跑上传任务。
-5. 确认附件齐全，下载并检查 `./openlist version` 显示的分支标签和前端版本。构建默认嵌入 `OpenListTeam/OpenList-Frontend` 最新正式版的标准前端包。
+2. 在审核过的提交上创建并只推送本次标签，例如 `git tag v4.3.1` 和 `git push origin v4.3.1`。避免推送历史标签。两个发布工作流均匹配 `v数字.数字.数字`。
+3. 等待 [Release builds](../.github/workflows/release.yml) 暂存各平台压缩包，并等 [Docker 工作流](../.github/workflows/release_docker.yml) 推送版本标签和 `latest`。镜像在此时即更新，重跑旧标签也会覆盖 `latest`。检查 GHCR 包与仓库的关联及匿名拉取。
+4. 发布前解开暂存的 tar.gz 和 zip，并检查各镜像的 `/opt/openlist/`。确认均含 `LICENSE` 和 `NOTICE/gowebdav/LICENSE`，分别与仓库的 [AGPL](../LICENSE) 和 [gowebdav 许可](../pkg/gowebdav/LICENSE)一致。发布说明附对应标签的[完整源码链接](https://github.com/redvwind/OpenList/tree/v4.3.1)，记录实际前端版本和来源。回查 v4.3.0 已发布材料，缺失时补充许可和源码链接。
+5. 两个工作流成功且材料核对无误后，在 GitHub Releases 选择已有标签，填写说明并手动发布正式版。仅保存草稿不会上传附件。`release.published` 触发上传任务，按标签和提交匹配成功的构建。若暂存产物已过期，先重跑该标签的二进制构建，再重跑上传任务。
+6. 确认附件齐全，下载并检查 `./openlist version` 显示的分支标签和前端版本。构建默认嵌入 `OpenListTeam/OpenList-Frontend` 最新正式版的标准前端包。

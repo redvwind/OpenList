@@ -4,12 +4,14 @@
 
 ## 快速开始
 
-首个计划版本为 `v4.3.0`。发布前可从源码构建，发布后可用 Docker 或二进制包。默认 HTTP 端口为 `5244`。首次启动请限制外部访问，在受控网络初始化。
+当前稳定版为 [v4.3.1](https://github.com/redvwind/OpenList/releases/tag/v4.3.1)。可单挂 115 Cloud Cookie 到 `/115`，设置 `media_115_ops_mount=/115`。本版改进了 Filmly 兼容性和字幕编码识别。浏览剧集或请求播放信息时，115 Share 预取可能在播放前转存文件。旧版 v4.3.0 的秒传回退须另挂 115 Open，详见[更新记录](CHANGELOG.md)。
+
+首次启动请在受控网络初始化。默认 HTTP 端口为 `5244`。
 
 | 方式 | 开始步骤 |
 | --- | --- |
-| Docker | 在仓库根目录用 [docker-compose.yml](docker-compose.yml) 运行 `docker compose up -d`，默认镜像为 `ghcr.io/redvwind/openlist:latest`。 |
-| 二进制 | 从[本分支 Releases](https://github.com/redvwind/OpenList/releases) 下载对应系统和架构的包。解压后在固定目录运行 `./openlist server --data ./data`，Windows 使用 `openlist.exe`。 |
+| Docker | [Compose 文件](docker-compose.yml)预设 `ghcr.io/redvwind/openlist:v4.3.1`。按[手动部署](docs/DEPLOY-MANUAL.md)准备或迁移 `./data`，再运行 `docker compose up -d`。仅监听本机 `127.0.0.1:5244`。 |
+| 二进制 | 从[v4.3.1](https://github.com/redvwind/OpenList/releases/tag/v4.3.1) 下载对应系统和架构的包。解压后在固定目录运行 `./openlist server --data ./data`，Windows 使用 `openlist.exe`。 |
 | 源码 | 检出本仓库，按[干净检出构建步骤](docs/FORK.md#从干净检出构建)准备前端并编译。 |
 
 ## 文档

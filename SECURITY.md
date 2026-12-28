@@ -13,10 +13,8 @@ Only the latest stable release receives security patches. We strongly recommend 
 
 **Please do NOT report security vulnerabilities through public GitHub Issues.**
 
-If you discover a security vulnerability in OpenList, please report it responsibly by using one of the following channels:
-
-- **GitHub Private Security Advisory** (preferred): [Submit here](https://github.com/OpenListTeam/OpenList/security/advisories/new)
-- **Telegram**: Contact a maintainer privately via [@OpenListTeam](https://t.me/OpenListTeam)
+- For this fork, submit a [GitHub Private Security Advisory to redvwind/OpenList](https://github.com/redvwind/OpenList/security/advisories/new).
+- For issues affecting upstream OpenList, report privately to [OpenListTeam](https://github.com/OpenListTeam/OpenList/security/advisories/new).
 
 When reporting, please include as much of the following as possible:
 
@@ -52,7 +50,7 @@ This policy only defines the scope of the project's security response and does n
 
 This policy does not retroactively affect previously accepted security vulnerability reports.
 
-This project is currently preparing version 5.x. In the future, we may redefine the security boundaries between authenticated users by refactoring the user and permission systems and adjust the security response scope accordingly.
+This fork follows the upstream roadmap. Any changes to the security scope will be documented here.
 
 ## Acknowledgments
 
@@ -75,10 +73,8 @@ We sincerely thank all security researchers and community members who responsibl
 
 **请勿通过公开的 GitHub Issues 报告安全漏洞。**
 
-如果您在 OpenList 中发现安全漏洞，请通过以下渠道之一负责任地进行报告：
-
-- **GitHub 私密安全公告**（推荐）：[点击提交](https://github.com/OpenListTeam/OpenList/security/advisories/new)
-- **Telegram**：通过 [@OpenListTeam](https://t.me/OpenListTeam) 私信联系维护者
+- 本分支漏洞请通过 [redvwind/OpenList 的 GitHub 私密安全公告](https://github.com/redvwind/OpenList/security/advisories/new)提交。
+- 影响上游 OpenList 的漏洞请私下报告给 [OpenListTeam](https://github.com/OpenListTeam/OpenList/security/advisories/new)。
 
 报告时，请尽量提供以下信息：
 
@@ -114,7 +110,7 @@ We sincerely thank all security researchers and community members who responsibl
 
 本政策不追溯影响此前已正式接受的安全漏洞报告。
 
-本项目正在准备 5.x 版本，未来可能通过重构用户及权限系统，重新定义已认证用户之间的安全边界，并相应调整安全响应范围。
+本分支跟随上游路线图。安全响应范围如有调整，将在此更新。
 
 ## 致谢
 

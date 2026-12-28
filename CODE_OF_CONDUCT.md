@@ -59,8 +59,9 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-[Telegram Group](https://t.me/OpenListTeam).
+reported privately to the maintainers of [redvwind/OpenList](https://github.com/redvwind/OpenList).
+If you need a private contact, request one in a [fork issue](https://github.com/redvwind/OpenList/issues)
+without posting names or incident details.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

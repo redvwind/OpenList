@@ -576,30 +576,34 @@ MakeRelease() {
     rm -rv compress
   fi
   mkdir compress
+  mkdir -p NOTICE/gowebdav
+  cp ../LICENSE LICENSE
+  cp ../pkg/gowebdav/LICENSE NOTICE/gowebdav/LICENSE
+  local notices=(LICENSE NOTICE/gowebdav/LICENSE)
 
   for i in $(find . -type f -name "$appName-linux-*"); do
     cp "$i" "$appName"
-    tar -czvf compress/"$i".tar.gz "$appName"
+    tar -czvf compress/"$i".tar.gz "$appName" "${notices[@]}"
     rm -f "$appName"
   done
-    for i in $(find . -type f -name "$appName-android-*"); do
+  for i in $(find . -type f -name "$appName-android-*"); do
     cp "$i" "$appName"
-    tar -czvf compress/"$i".tar.gz "$appName"
+    tar -czvf compress/"$i".tar.gz "$appName" "${notices[@]}"
     rm -f "$appName"
   done
   for i in $(find . -type f -name "$appName-darwin-*"); do
     cp "$i" "$appName"
-    tar -czvf compress/"$i".tar.gz "$appName"
+    tar -czvf compress/"$i".tar.gz "$appName" "${notices[@]}"
     rm -f "$appName"
   done
   for i in $(find . -type f -name "$appName-freebsd-*"); do
     cp "$i" "$appName"
-    tar -czvf compress/"$i".tar.gz "$appName"
+    tar -czvf compress/"$i".tar.gz "$appName" "${notices[@]}"
     rm -f "$appName"
   done
   for i in $(find . -type f \( -name "$appName-windows-*" -o -name "$appName-windows7-*" \)); do
     cp "$i" "$appName".exe
-    zip compress/$(echo $i | sed 's/\.[^.]*$//').zip "$appName".exe
+    zip compress/$(echo $i | sed 's/\.[^.]*$//').zip "$appName".exe "${notices[@]}"
     rm -f "$appName".exe
   done
   cd compress

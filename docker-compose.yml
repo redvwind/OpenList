@@ -1,14 +1,13 @@
 services:
   openlist:
-    restart: always
-    volumes:
-      - '/etc/openlist:/opt/openlist/data'
+    image: ghcr.io/redvwind/openlist:v4.3.1
+    container_name: openlist
+    user: "1001:1001"
+    restart: unless-stopped
     ports:
-      - '5244:5244'
-      - '5245:5245'
-    user: '0:0'
+      - "127.0.0.1:5244:5244"
+    volumes:
+      - ./data:/opt/openlist/data
     environment:
       - UMASK=022
       - TZ=Asia/Shanghai
-    container_name: openlist
-    image: 'ghcr.io/redvwind/openlist:latest'
