@@ -525,6 +525,14 @@ func embyNextUp(c *gin.Context, lib *embyLibrary) {
 		}
 	}
 	embyAttachEpisodeSources(c, lib, items)
+	// 剧集页 NextUp（带 SeriesId）是明确的播放意图：后台预取该集
+	// （分享挂载含 lazy receive 落盘），点播放时取流不再同步等待。
+	// 无 SeriesId 的全库 NextUp 不预取，避免浏览首页触发批量转存。
+	if seriesFilter != "" && len(items) > 0 {
+		if target, ok := lib.playTarget(items[0].Id); ok {
+			embyPrefetchDefaultLink(c, target)
+		}
+	}
 	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items)})
 }
 

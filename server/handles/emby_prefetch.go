@@ -24,13 +24,14 @@ import (
 //   - 只预取默认版本（多版本排序第一名，或客户端指定的 MediaSourceId）；
 //   - 同一路径+UA 在缓存有效期内只预取一次（去重表）；
 //   - 全局串行 + 最小间隔，队列满直接丢弃，绝不堆积；
-//   - 115 Share 挂载不预取（不触发 lazy receive，与 PlaybackInfo 一致）；
+//   - 115 Share 挂载在详情/PlaybackInfo 阶段后台 lazy receive + 预取落盘直链，
+//     避免首播取流同步等待落盘超过客户端超时（Filmly 约 10 秒报网络异常）；
 //   - 代理型存储不预取（直链不走 302，预取无收益）。
 const (
 	embyPrefetchDedupeTTL  = 20 * time.Minute // 略短于 115 直链缓存 25 分钟
 	embyPrefetchFailTTL    = 2 * time.Minute
 	embyPrefetchMinGap     = 1100 * time.Millisecond // 115 驱动限速 1 次/秒
-	embyPrefetchTimeout    = 20 * time.Second
+	embyPrefetchTimeout    = 60 * time.Second        // 含分享挂载 lazy receive 落盘等待
 	embyPrefetchMaxPending = 4
 	embyPrefetchMaxSeen    = 4096
 )
@@ -41,7 +42,8 @@ var (
 	embyPrefetchGapMu   sync.Mutex
 	embyPrefetchLastRun time.Time
 	// 可替换以便单测
-	embyPrefetchLink = func(ctx context.Context, path string, args model.LinkArgs) error {
+	embyPrefetchLazyReceive = ensureEmbyLazyReceive
+	embyPrefetchLink        = func(ctx context.Context, path string, args model.LinkArgs) error {
 		link, _, err := fs.Link(ctx, path, args)
 		if err != nil {
 			return err
@@ -134,12 +136,11 @@ func embyPrefetchLinkAsync(path, ip string, header http.Header) {
 }
 
 func embyPrefetchRun(path, ip string, header http.Header) error {
-	// 分享挂载只支持列表、直链必失败，且预取不得触发 lazy receive
+	var share *share115.Pan115Share
 	if storage, _, err := op.GetStorageAndActualPath(path); err == nil {
-		if _, isShare := storage.(*share115.Pan115Share); isShare {
-			return nil
-		}
-		if common.ShouldProxy(storage, stdpath.Base(path)) {
+		if sh, isShare := storage.(*share115.Pan115Share); isShare {
+			share = sh
+		} else if common.ShouldProxy(storage, stdpath.Base(path)) {
 			return nil
 		}
 	}
@@ -154,6 +155,13 @@ func embyPrefetchRun(path, ip string, header http.Header) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), embyPrefetchTimeout)
 	defer cancel()
+	if share != nil {
+		landed, err := embyPrefetchLazyReceive(ctx, path, share)
+		if err != nil {
+			return err
+		}
+		path = landed
+	}
 	return embyPrefetchLink(ctx, path, model.LinkArgs{
 		IP:       ip,
 		Header:   header,
