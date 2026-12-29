@@ -25,3 +25,7 @@
 | [安装与发布指南](docs/RELEASING.md) | 固定镜像版本、持久化配置和发布流程 |
 
 感谢 OpenList 和 AList 社区。[GNU AGPL-3.0](LICENSE) · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md)
+
+## 友情链接
+
+- [LINUX DO](https://linux.do) — 新的理想型社区
