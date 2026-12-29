@@ -1,6 +1,6 @@
 # 手动部署教程
 
-当前稳定版为 [v4.3.1](https://github.com/redvwind/OpenList/releases/tag/v4.3.1)。可单挂 115 Cloud Cookie 到 `/115`，设置 `media_115_ops_mount=/115`。旧版 v4.3.0 秒传回退须另挂 115 Open。
+当前稳定版为 [v4.3.2](https://github.com/redvwind/OpenList/releases/tag/v4.3.2)。可单挂 115 Cloud Cookie 到 `/115`，设置 `media_115_ops_mount=/115`。旧版 v4.3.0 秒传回退须另挂 115 Open。
 
 选 **Docker（推荐）**、二进制包或源码构建。先在受控网络启动，再初始化和试播。对外访问需配置 HTTPS。也可用 [AI 辅助部署](DEPLOY-AI.md)。部署后见[使用教程](USAGE.md)，设置和接口见[分支指南](FORK.md)。
 
@@ -24,7 +24,7 @@ sudo chown 1001:1001 ./data
 cat > compose.yaml <<'EOF'
 services:
   openlist:
-    image: ghcr.io/redvwind/openlist:v4.3.1
+    image: ghcr.io/redvwind/openlist:v4.3.2
     user: "1001:1001"
     restart: unless-stopped
     ports:
@@ -40,7 +40,7 @@ docker compose logs -f   # 看到启动日志后 Ctrl-C 退出，容器继续运
 
 - 默认只绑 `127.0.0.1`。用第 4 节的反向代理提供 HTTPS。局域网直连时只绑定指定的内网地址。
 - 容器用户须能读写 `data`。权限报错时先 `chown` 或调整目录权限。持久化和备份见第 6 节。
-- 固定标签 `v4.3.1` 便于控制升级时机。可用版本见[安装与发布指南](RELEASING.md)。若镜像尚未发布、未公开或拉取失败，改用二进制包或源码。
+- 固定标签 `v4.3.2` 便于控制升级时机。可用版本见[安装与发布指南](RELEASING.md)。若镜像尚未发布、未公开或拉取失败，改用二进制包或源码。
 
 ```bash
 curl -s http://127.0.0.1:5244/ping        # 应返回 pong
@@ -114,7 +114,7 @@ emby.example.com {
 
 1. 在受控网络打开 `http://127.0.0.1:5244`（或你的域名），按向导创建管理员账号，立即改强密码并妥善保存。
 2. 添加存储挂载（管理端「存储」）：
-   - v4.3.1 的 `/115`：115 Cloud Cookie 驱动，一个挂载完成浏览、扫描、取直链、分享转存和秒传；建议用平时不用的登录方式（如小程序）获取 Cookie，避免与日常登录互相踢下线。把设置 `media_115_ops_mount` 改为 `/115`。
+   - v4.3.2 的 `/115`：115 Cloud Cookie 驱动，一个挂载完成浏览、扫描、取直链、分享转存和秒传；建议用平时不用的登录方式（如小程序）获取 Cookie，避免与日常登录互相踢下线。把设置 `media_115_ops_mount` 改为 `/115`。
    - `/quark`：夸克/UC 驱动（按需）。
    详见[使用教程第二节](USAGE.md#二配置挂载媒体库和客户端)。
 3. 在网盘里建好目录结构，例如 `/115/Media/Movies`、`TV`、`Anime`、`Variety`，并预建转存收件目录（如 `/115/Inbox`，放在扫描路径之外）。
