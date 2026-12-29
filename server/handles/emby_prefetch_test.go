@@ -65,6 +65,89 @@ func TestPrefetchCacheBound(t *testing.T) {
 	}
 }
 
+// 推测性延迟预取清理：目标集保留（不分 UA），其他延迟任务丢弃并
+// 释放去重位，非延迟任务不受影响，幸存者保持原序。
+func TestEmbyPrefetchDropDelayedExcept(t *testing.T) {
+	now := time.Now()
+	mk := func(path, ua string, priority int, delayed bool) embyPrefetchJob {
+		key := path + "\x00" + ua
+		embyPrefetchSeen.mu.Lock()
+		embyPrefetchSeen.entries[key] = now.Add(embyPrefetchDedupeTTL)
+		embyPrefetchSeen.mu.Unlock()
+		// notBefore 设远期，避免常驻 worker 把测试任务取走执行
+		return embyPrefetchJob{path: path, key: key, priority: priority,
+			delayed: delayed, notBefore: now.Add(time.Hour)}
+	}
+	jobs := []embyPrefetchJob{
+		mk("/share/E01.mkv", "Filmly/Test", embyPrefetchPriorityHigh, true),
+		mk("/share/E02.mkv", "Filmly/Test", embyPrefetchPriorityHigh, true),
+		mk("/share/E01.mkv", "Moonfin/Test", embyPrefetchPriorityHigh, true),
+		mk("/share/E03.mkv", "Filmly/Test", embyPrefetchPriorityHigh, false),
+		mk("/115/movie.mkv", "Filmly/Test", embyPrefetchPriorityLow, false),
+	}
+	embyPrefetchQueueMu.Lock()
+	saved := embyPrefetchQueue
+	embyPrefetchQueue = append([]embyPrefetchJob{}, jobs...)
+	embyPrefetchDropDelayedExceptLocked("/share/E01.mkv")
+	got := append([]embyPrefetchJob{}, embyPrefetchQueue...)
+	embyPrefetchQueue = saved
+	embyPrefetchQueueMu.Unlock()
+	defer func() {
+		for _, job := range jobs {
+			embyPrefetchSeen.Delete(job.key)
+		}
+	}()
+
+	want := []string{jobs[0].key, jobs[2].key, jobs[3].key, jobs[4].key}
+	if len(got) != len(want) {
+		t.Fatalf("survivors = %d, want %d (%v)", len(got), len(want), got)
+	}
+	for i, key := range want {
+		if got[i].key != key {
+			t.Fatalf("survivor[%d] = %q, want %q", i, got[i].key, key)
+		}
+	}
+	embyPrefetchSeen.mu.Lock()
+	defer embyPrefetchSeen.mu.Unlock()
+	if _, ok := embyPrefetchSeen.entries[jobs[1].key]; ok {
+		t.Fatal("dropped job must release its dedupe reservation")
+	}
+	for _, key := range want {
+		if _, ok := embyPrefetchSeen.entries[key]; !ok {
+			t.Fatalf("survivor %q lost its dedupe reservation", key)
+		}
+	}
+}
+
+// 普通失败进入失败冷却（不释放去重位连发重试），被取消才释放。
+func TestEmbyPrefetchFinishFailed(t *testing.T) {
+	now := time.Now()
+	job := embyPrefetchJob{key: "/share/fail.mkv\x00Filmly/Test", reserved: now}
+	embyPrefetchSeen.mu.Lock()
+	embyPrefetchSeen.entries[job.key] = now.Add(embyPrefetchDedupeTTL)
+	embyPrefetchSeen.mu.Unlock()
+	defer embyPrefetchSeen.Delete(job.key)
+
+	embyPrefetchFinishFailed(job, false)
+	embyPrefetchSeen.mu.Lock()
+	expiry, ok := embyPrefetchSeen.entries[job.key]
+	embyPrefetchSeen.mu.Unlock()
+	if !ok {
+		t.Fatal("ordinary failure must keep dedupe reservation for cooldown")
+	}
+	if expiry.Before(now.Add(time.Minute)) || expiry.After(now.Add(embyPrefetchFailTTL+time.Minute)) {
+		t.Fatalf("cooldown expiry = %v, want about now+%v", expiry, embyPrefetchFailTTL)
+	}
+
+	embyPrefetchFinishFailed(job, true)
+	embyPrefetchSeen.mu.Lock()
+	_, ok = embyPrefetchSeen.entries[job.key]
+	embyPrefetchSeen.mu.Unlock()
+	if ok {
+		t.Fatal("cancelled prefetch must release its dedupe reservation")
+	}
+}
+
 // 高优先级（播放意图）到达时取消正在执行的低优先级详情预取，
 // 不等它取链完成才让出 worker 与 115 限速配额。
 func TestEmbyPrefetchHighCancelsRunningLow(t *testing.T) {

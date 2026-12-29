@@ -171,27 +171,13 @@ func embyPrefetchLinkAsyncDelayed(path, ip string, header http.Header, priority 
 	if priority < embyPrefetchPriorityHigh {
 		// 浏览批量拉详情时低优先级连发：只保留最新一个排队，
 		// 旧的逐个取链只会挤占 115 限速、拖慢真播放。
-		kept := embyPrefetchQueue[:0]
-		for _, job := range embyPrefetchQueue {
-			if job.priority < embyPrefetchPriorityHigh {
-				embyPrefetchSeen.Delete(job.key)
-				continue
-			}
-			kept = append(kept, job)
-		}
-		embyPrefetchQueue = kept
+		embyPrefetchDropQueuedLocked(func(job embyPrefetchJob) bool {
+			return job.priority < embyPrefetchPriorityHigh
+		})
 	} else {
 		if delay == 0 {
 			// 明确播放意图到达：丢弃排队中的推测性延迟预取。
-			kept := embyPrefetchQueue[:0]
-			for _, job := range embyPrefetchQueue {
-				if job.delayed && job.path != path {
-					embyPrefetchSeen.Delete(job.key)
-					continue
-				}
-				kept = append(kept, job)
-			}
-			embyPrefetchQueue = kept
+			embyPrefetchDropDelayedExceptLocked(path)
 		}
 		if embyPrefetchRunningCancel != nil &&
 			(embyPrefetchRunningPriority < embyPrefetchPriorityHigh || embyPrefetchRunningPath != path) {
@@ -275,24 +261,33 @@ func embyPrefetchWorker() {
 		embyPrefetchRunningPath = job.path
 		embyPrefetchQueueMu.Unlock()
 		err := embyPrefetchRun(ctx, job)
+		// 必须在 cancel() 前判断是否被抢占取消：cancel 后 ctx.Err()
+		// 恒非空，失败冷却分支永远走不到（普通失败也会释放去重位，
+		// 详情连发时反复重试失败的预取、挤占 115 限速）。
+		cancelled := ctx.Err() != nil
 		embyPrefetchQueueMu.Lock()
 		embyPrefetchRunningCancel = nil
 		embyPrefetchRunningPath = ""
 		embyPrefetchQueueMu.Unlock()
 		cancel()
 		if err != nil {
-			if ctx.Err() != nil {
-				// 被高优先级取消：释放去重位，下次打开详情可重新预取。
-				embyPrefetchSeen.Delete(job.key)
-			} else {
-				embyPrefetchSeen.mu.Lock()
-				if embyPrefetchSeen.entries[job.key] == job.reserved.Add(embyPrefetchDedupeTTL) {
-					embyPrefetchSeen.entries[job.key] = time.Now().Add(embyPrefetchFailTTL)
-				}
-				embyPrefetchSeen.mu.Unlock()
-			}
+			embyPrefetchFinishFailed(job, cancelled)
 			log.Debugf("emby prefetch link %s failed: %v", job.path, err)
 		}
+	}
+}
+
+// embyPrefetchFinishFailed 处理预取失败后的去重位：被高优先级取消则
+// 释放（下次打开详情可重新预取）；普通失败缩短为失败冷却，避免连发重试。
+func embyPrefetchFinishFailed(job embyPrefetchJob, cancelled bool) {
+	if cancelled {
+		embyPrefetchSeen.Delete(job.key)
+		return
+	}
+	embyPrefetchSeen.mu.Lock()
+	defer embyPrefetchSeen.mu.Unlock()
+	if embyPrefetchSeen.entries[job.key] == job.reserved.Add(embyPrefetchDedupeTTL) {
+		embyPrefetchSeen.entries[job.key] = time.Now().Add(embyPrefetchFailTTL)
 	}
 }
 
@@ -352,20 +347,35 @@ func embyPrefetchRun(parent context.Context, job embyPrefetchJob) error {
 	})
 }
 
-// embyPrefetchCancelSpeculative 实播取流前调用：丢弃排队中的推测性
-// 延迟预取并取消正在执行的预取，让 115 限速全给实播 lazy/取链。
-func embyPrefetchCancelSpeculative(exceptPath string) {
-	embyPrefetchQueueMu.Lock()
-	defer embyPrefetchQueueMu.Unlock()
+// embyPrefetchDropQueuedLocked 丢弃排队中满足 drop 的任务并释放其
+// 去重位，幸存者保持原序。调用方必须持有 embyPrefetchQueueMu。
+func embyPrefetchDropQueuedLocked(drop func(embyPrefetchJob) bool) {
 	kept := embyPrefetchQueue[:0]
 	for _, job := range embyPrefetchQueue {
-		if job.delayed && job.path != exceptPath {
+		if drop(job) {
 			embyPrefetchSeen.Delete(job.key)
 			continue
 		}
 		kept = append(kept, job)
 	}
 	embyPrefetchQueue = kept
+}
+
+// embyPrefetchDropDelayedExceptLocked 丢弃排队中的推测性延迟预取，
+// 目标集本身（exceptPath）保留：同集预取与实播共用 singleflight。
+// 按路径匹配不分 UA。调用方必须持有 embyPrefetchQueueMu。
+func embyPrefetchDropDelayedExceptLocked(exceptPath string) {
+	embyPrefetchDropQueuedLocked(func(job embyPrefetchJob) bool {
+		return job.delayed && job.path != exceptPath
+	})
+}
+
+// embyPrefetchCancelSpeculative 实播取流前调用：丢弃排队中的推测性
+// 延迟预取并取消正在执行的预取，让 115 限速全给实播 lazy/取链。
+func embyPrefetchCancelSpeculative(exceptPath string) {
+	embyPrefetchQueueMu.Lock()
+	defer embyPrefetchQueueMu.Unlock()
+	embyPrefetchDropDelayedExceptLocked(exceptPath)
 	// 同集预取正在转存时取流会加入同一 singleflight，取消它等于取消实播。
 	if embyPrefetchRunningCancel != nil && embyPrefetchRunningPath != exceptPath {
 		embyPrefetchRunningCancel()

@@ -13,9 +13,9 @@ import (
 
 	share115 "github.com/OpenListTeam/OpenList/v4/drivers/115_share"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
-	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	log "github.com/sirupsen/logrus"
@@ -387,7 +387,11 @@ func lazyParentCIDPersistLocked() {
 		if err != nil {
 			return
 		}
-		_ = op.SaveSettingItem(&model.SettingItem{
+		// 直写 db 而非 op.SaveSettingItem：后者每次保存都
+		// SettingCacheUpdate 清空全部 op 缓存（目录/直链/用户/设置），
+		// cid 缓存一更新就把首播刚暖好的目录缓存打冷。此键唯一读者是
+		// 启动后 lazyParentCIDLoad 一次性加载，无 hook、无需失效通知。
+		_ = db.SaveSettingItem(&model.SettingItem{
 			Key:   conf.MediaLazyCIDCache,
 			Value: string(data),
 			Type:  conf.TypeText,
@@ -654,25 +658,31 @@ type lazyDirLister interface {
 	MakeDir(ctx context.Context, parentDir model.Obj, dirName string) (model.Obj, error)
 }
 
+// findChildDirID 在目录列表中找名为 name 的子目录 id，未找到返回空。
+func findChildDirID(objs []model.Obj, name string) string {
+	for _, obj := range objs {
+		if obj != nil && obj.IsDir() && obj.GetName() == name && obj.GetID() != "" {
+			return obj.GetID()
+		}
+	}
+	return ""
+}
+
 func findOrMakeChildDir(ctx context.Context, ops lazyDirLister, parentCID, name string) (string, error) {
 	parentObj := &model.Object{ID: parentCID, IsFolder: true}
 	objs, err := ops.List(ctx, parentObj, model.ListArgs{Refresh: true})
 	if err != nil {
 		return "", err
 	}
-	for _, obj := range objs {
-		if obj != nil && obj.IsDir() && obj.GetName() == name && obj.GetID() != "" {
-			return obj.GetID(), nil
-		}
+	if id := findChildDirID(objs, name); id != "" {
+		return id, nil
 	}
 	created, err := ops.MakeDir(ctx, parentObj, name)
 	if err != nil {
 		// 并发 lazy 同建一目录时一方报错：复查父目录，已建好则复用。
 		if objs, listErr := ops.List(ctx, parentObj, model.ListArgs{Refresh: true}); listErr == nil {
-			for _, obj := range objs {
-				if obj != nil && obj.IsDir() && obj.GetName() == name && obj.GetID() != "" {
-					return obj.GetID(), nil
-				}
+			if id := findChildDirID(objs, name); id != "" {
+				return id, nil
 			}
 		}
 		return "", err
@@ -685,10 +695,8 @@ func findOrMakeChildDir(ctx context.Context, ops lazyDirLister, parentCID, name 
 	if err != nil {
 		return "", err
 	}
-	for _, obj := range objs {
-		if obj != nil && obj.IsDir() && obj.GetName() == name && obj.GetID() != "" {
-			return obj.GetID(), nil
-		}
+	if id := findChildDirID(objs, name); id != "" {
+		return id, nil
 	}
 	return "", fmt.Errorf("mkdir %q: created dir not found", name)
 }
@@ -777,13 +785,9 @@ func getShareSourceByTraversal(ctx context.Context, share *share115.Pan115Share,
 	return nil, fmt.Errorf("source %q not found in share", rawPath)
 }
 
-// ensureEmbyLazyReceive 对 115 Share 挂载上的播放目标执行 lazy receive，
-// 返回实际用于取流的落盘路径。非 115 Share 存储由调用方判断，不走此函数。
-func ensureEmbyLazyReceive(ctx context.Context, rawPath string, share *share115.Pan115Share) (string, error) {
-	path, _, err := ensureEmbyLazyReceiveWithObj(ctx, rawPath, share)
-	return path, err
-}
-
+// ensureEmbyLazyReceiveWithObj 对 115 Share 挂载上的播放目标执行
+// lazy receive，返回实际用于取流的落盘路径与落盘对象。
+// 非 115 Share 存储由调用方判断，不走此函数。
 func ensureEmbyLazyReceiveWithObj(ctx context.Context, rawPath string, share *share115.Pan115Share) (string, model.Obj, error) {
 	if share == nil {
 		return rawPath, nil, nil
