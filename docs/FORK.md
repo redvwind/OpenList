@@ -8,7 +8,7 @@
 
 ## 部署与升级
 
-[v4.3.2](https://github.com/redvwind/OpenList/releases/tag/v4.3.2) 已发布，本指南描述该版。旧版 v4.3.0 的 115 秒传回退需要在 `/115` 挂载 115 Open，原生转存使用同账号的 Cookie 挂载 `/115-ops`。镜像和二进制包见[安装与发布指南](RELEASING.md)。
+[v4.3.3](https://github.com/redvwind/OpenList/releases/tag/v4.3.3) 已发布，本指南描述该版。旧版 v4.3.0 的 115 秒传回退需要在 `/115` 挂载 115 Open，原生转存使用同账号的 Cookie 挂载 `/115-ops`。镜像和二进制包见[安装与发布指南](RELEASING.md)。
 
 ### 快速检查干净安装
 
@@ -227,7 +227,7 @@ test -s public/dist/index.html && go build -o openlist .
 
 ## 合并记录
 
-本指南记录至 PR #60，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `4df9d8d`（2026-12-26 合并上游 6 个提交）。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
+本指南记录至 PR #62，上游基点为 [OpenListTeam/OpenList](https://github.com/OpenListTeam/OpenList) 的 `4df9d8d`（2026-12-26 合并上游 6 个提交）。功能矩阵按合并阶段整理。要复核当前检出的提交差异，在仓库根目录运行以下命令（需要本地已有基点历史）。
 
 ```bash
 git log --first-parent --oneline 4df9d8d..HEAD
@@ -258,6 +258,7 @@ git diff 4df9d8d..HEAD
 | #52–#54 | 115 Share 起播预取、落盘路径缓存、播放优先的串行队列 |
 | #55 | 开源发布 P1 修复：安全 Compose 默认、私密报告渠道、许可随包、文档版本区分 |
 | #56–#60 | 首播提速：取流取消低优先级预取、浅层哈希落盘目录、祖先 ID 缓存持久化、推测预取延迟 |
+| #62 | 合并预取/lazy 重复逻辑；修复预取失败冷却失效与目录 ID 缓存持久化清空全部缓存 |
 
 ## 致谢
 
