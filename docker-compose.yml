@@ -1,6 +1,6 @@
 services:
   openlist:
-    image: ghcr.io/redvwind/openlist:v4.3.1
+    image: ghcr.io/redvwind/openlist:v4.3.2
     container_name: openlist
     user: "1001:1001"
     restart: unless-stopped
