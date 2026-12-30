@@ -677,7 +677,7 @@ func serveExternalSubtitle(c *gin.Context, subPath string, sub externalSubtitle)
 	ctx := c.Request.Context()
 	link, file, err := fs.Link(ctx, subPath, model.LinkArgs{
 		IP:     c.ClientIP(),
-		Header: c.Request.Header,
+		Header: embyStorageHeaders(c),
 	})
 	if err != nil || link == nil {
 		c.Status(stdnet.StatusBadGateway)
@@ -723,9 +723,14 @@ func readExternalSubtitleContent(ctx context.Context, c *gin.Context, link *mode
 		return nil, fmt.Errorf("empty link url")
 	}
 	// 透传请求头（115 直链与 UA 绑定），过滤不安全头并去掉客户端 Range
-	header := inet.ProcessHeader(c.Request.Header, link.Header)
+	header := inet.ProcessHeader(embyStorageHeaders(c), link.Header)
 	header.Del("Range")
-	resp, err := inet.RequestHttp(ctx, stdnet.MethodGet, header, link.URL)
+	req, err := stdnet.NewRequestWithContext(ctx, stdnet.MethodGet, link.URL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header = header
+	resp, err := inet.HttpClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

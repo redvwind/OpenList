@@ -127,7 +127,7 @@ func embyMovieVersionDetails(it *model.MediaItem) embyMovieFile {
 
 func (file embyMovieFile) path(it *model.MediaItem) string {
 	if file.episode != nil {
-		return MediaEpisodeFilePath(it, file.episode)
+		return embyEpisodePath(it, file.episode)
 	}
 	return MediaItemFilePath(it)
 }
@@ -367,7 +367,7 @@ func (l *embyLibrary) moviePlayVersions(itemID uint) []*embyPlayVersion {
 		internalID := fmt.Sprintf("mv-%d", v.Item.ID)
 		sourceID := l.guid(internalID)
 		target := playTargetForMovieItem(v.Item, g.Representative.ID)
-		if target == nil {
+		if target == nil || target.RawPath == "" || !CanUserAccessPath(l.user, target.RawPath) {
 			continue
 		}
 		label := embyVersionLabel(v.MediaInfo, v.FileName)

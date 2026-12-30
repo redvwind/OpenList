@@ -44,8 +44,10 @@ const embyWebNoticeHTML = `<!doctype html>
 // EmbyAPI Emby 兼容 API 入口，兼容 /@emby 与 /@mediabrowser 前缀，路径大小写不敏感
 // EmbyAPI 入口：JSON 响应 gzip（流/图片/字幕路径不缓冲）。
 func EmbyAPI(c *gin.Context) {
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("Cache-Control", "no-store")
 	raw := strings.ToLower(c.Param("path"))
-	if c.Request.Method == "GET" && !strings.Contains(raw, "/stream") &&
+	if c.Request.Method == "GET" && !websocket.IsWebSocketUpgrade(c.Request) && !strings.Contains(raw, "/stream") &&
 		!strings.Contains(raw, "/images") && !strings.Contains(raw, "/subtitles") &&
 		!strings.Contains(raw, "/download") {
 		embyGzipMiddleware(embyAPIInner)(c)
@@ -54,9 +56,33 @@ func EmbyAPI(c *gin.Context) {
 	embyAPIInner(c)
 }
 
+type embyHeadWriter struct{ gin.ResponseWriter }
+
+func (w embyHeadWriter) Write(p []byte) (int, error) {
+	w.WriteHeaderNow()
+	return len(p), nil
+}
+
+func (w embyHeadWriter) WriteString(s string) (int, error) {
+	w.WriteHeaderNow()
+	return len(s), nil
+}
+
 func embyAPIInner(c *gin.Context) {
+	method := c.Request.Method
+	if method == http.MethodHead {
+		writer := c.Writer
+		c.Writer = embyHeadWriter{writer}
+		defer func() { c.Writer = writer }()
+		method = http.MethodGet
+	}
 	if !MediaEmbyEnabled() {
 		c.AbortWithStatus(404)
+		return
+	}
+	// Cross-origin preflights are handled by server.Cors before dispatch.
+	if method == http.MethodOptions {
+		c.Status(http.StatusNoContent)
 		return
 	}
 	raw := strings.Trim(c.Param("path"), "/")
@@ -76,7 +102,6 @@ func embyAPIInner(c *gin.Context) {
 	for i, s := range segs {
 		lower[i] = strings.ToLower(s)
 	}
-	method := c.Request.Method
 
 	// 公共端点：无需认证
 	switch {
@@ -132,7 +157,7 @@ func embyAPIInner(c *gin.Context) {
 		return
 	// 播放进度上报：部分客户端的原生播放器不带 token，
 	// 这类请求不能 401，否则客户端会中断播放状态跟踪
-	case len(lower) >= 2 && lower[0] == "sessions" && lower[1] == "playing":
+	case len(lower) >= 2 && lower[0] == "sessions" && lower[1] == "playing" && method == http.MethodPost:
 		if user, ok := embyAuth(c); ok {
 			embySessionPlaying(c, user, strings.Join(lower[2:], "/"))
 		} else if !c.IsAborted() {
@@ -150,26 +175,26 @@ func embyAPIInner(c *gin.Context) {
 	case len(lower) == 2 && lower[0] == "users" && lower[1] == "public":
 		embyPublicUsers(c)
 		return
-	case len(lower) == 2 && lower[0] == "users" && lower[1] == "authenticatebyname":
+	case len(lower) == 2 && lower[0] == "users" && lower[1] == "authenticatebyname" && method == http.MethodPost:
 		embyAuthenticateByName(c)
 		return
 	// 旧版客户端登录：POST /Users/{userId}/Authenticate，密码在 body 或 query
-	case len(lower) == 3 && lower[0] == "users" && lower[2] == "authenticate":
+	case len(lower) == 3 && lower[0] == "users" && lower[2] == "authenticate" && method == http.MethodPost:
 		embyAuthenticateByID(c, segs[1])
 		return
-	case len(lower) >= 3 && lower[0] == "items" && strings.EqualFold(lower[2], "images"):
+	case method == http.MethodGet && len(lower) >= 3 && lower[0] == "items" && lower[2] == "images":
 		// /Items/{id}/Images/Primary 等：图片 URL 不带 token，必须匿名可访问
 		embyImage(c, segs[1], segs, true)
 		return
-	case len(lower) >= 4 && lower[0] == "videos" &&
+	case method == http.MethodGet && len(lower) >= 4 && lower[0] == "videos" &&
 		(lower[2] == "subtitles" || (len(lower) >= 5 && lower[3] == "subtitles")):
 		// 外挂字幕取流匿名可达（与官方 Emby/Jellyfin 一致）：部分客户端
 		// （网易爆米花 Filmly）忽略 DeliveryUrl 的 query、按
 		// /Videos/{id}/{sourceId}/Subtitles/{index}/Stream.{codec} 自行拼
 		// 地址且不带 token，强制鉴权会让外挂字幕整轨消失。条目 ID 为
-		// 不可猜的哈希值，且只下发字幕正文；带 token 时仍按用户权限校验。
-		user, _ := embyAuth(c)
-		if c.IsAborted() {
+		// 客户端公开 ID，且只下发字幕正文；带 token 时仍按用户权限校验。
+		user, ok := embyAuthOptional(c)
+		if !ok {
 			return
 		}
 		embySubtitleStream(c, user, segs[1])
@@ -186,7 +211,7 @@ func embyAPIInner(c *gin.Context) {
 
 	switch {
 	// Emby 客户端用它做会话与实时通知，缺失时会持续重连
-	case len(lower) == 1 && lower[0] == "embywebsocket":
+	case c.Request.Method == http.MethodGet && len(lower) == 1 && (lower[0] == "embywebsocket" || lower[0] == "socket"):
 		embyWebSocket(c)
 	// 客户端启动/仪表盘探测接口，返回空数据避免 404 弹通用错误
 	case method == "GET" && len(lower) == 1 && lower[0] == "sessions":
@@ -243,7 +268,8 @@ func embyAPIInner(c *gin.Context) {
 		embyQueryUsers(c, user)
 	case len(lower) == 2 && lower[0] == "users" && method == "GET":
 		embyGetUser(c, segs[1], user)
-	case len(lower) == 3 && lower[0] == "users" && lower[2] == "views":
+	case method == http.MethodGet && ((len(lower) == 3 && lower[0] == "users" && lower[2] == "views") ||
+		(len(lower) == 2 && lower[0] == "user" && lower[1] == "views")):
 		embyViews(c, user)
 	case len(lower) == 2 && lower[0] == "items" && lower[1] == "counts":
 		embyItemCounts(c, user)
@@ -262,16 +288,8 @@ func embyAPIInner(c *gin.Context) {
 		c.JSON(200, gin.H{"Items": []any{}, "TotalRecordCount": 0, "StartIndex": 0})
 	case len(lower) == 2 && lower[0] == "artists":
 		embyArtists(c, user, lower[1] == "albumartists")
-	case len(lower) == 3 && lower[0] == "sessions" && lower[1] == "playing":
-		embySessionPlaying(c, user, lower[2])
-	case len(lower) == 2 && lower[0] == "sessions" && lower[1] == "playing" && method == "POST":
-		embySessionPlaying(c, user, "")
 	case len(lower) == 2 && lower[0] == "sessions" && lower[1] == "logout" && method == "POST":
 		embyLogout(c, user)
-	case len(lower) == 2 && lower[0] == "sessions" && lower[1] == "capabilities":
-		c.Status(204)
-	case len(lower) == 3 && lower[0] == "sessions" && lower[1] == "capabilities" && lower[2] == "full":
-		c.Status(204)
 	// 媒体库页（电影/剧集/音乐）筛选栏依赖的分面接口，缺失返回 404 会让整页报错
 	case method == "GET" && len(lower) == 2 && lower[0] == "items" && (lower[1] == "filters" || lower[1] == "filters2"):
 		embyFiltersEndpoint(c, user)
@@ -283,14 +301,14 @@ func embyAPIInner(c *gin.Context) {
 	case len(lower) >= 3 && lower[0] == "users":
 		embyUserScoped(c, user, segs, lower, method)
 	// 全局条目
-	case len(lower) >= 2 && lower[0] == "items":
+	case len(lower) >= 1 && lower[0] == "items":
 		embyItemsScoped(c, user, segs, lower, method)
 	// 播放流
 	case len(lower) >= 4 && (lower[0] == "videos" || lower[0] == "audio") &&
 		(lower[2] == "subtitles" || (len(lower) >= 5 && lower[3] == "subtitles")):
 		// 外挂字幕直链：/Videos/{id}/{mediaSourceId}/Subtitles/{index}/Stream.{ext}
 		embySubtitleStream(c, user, segs[1])
-	case len(lower) >= 3 && (lower[0] == "videos" || lower[0] == "audio") &&
+	case method == http.MethodGet && len(lower) == 3 && (lower[0] == "videos" || lower[0] == "audio") &&
 		(lower[2] == "stream" || strings.HasPrefix(lower[2], "stream.") || lower[2] == "universal" ||
 			lower[2] == "main.m3u8" || lower[2] == "master.m3u8"):
 		embyStream(c, user, segs[1], lower[0] == "audio")
@@ -311,11 +329,18 @@ func embyUnauthorized(c *gin.Context) {
 	utils.Log.Warnf("emby unauthorized: %s %s client=%q ua=%q hasToken=%v",
 		c.Request.Method, c.Request.URL.Path, c.ClientIP(),
 		c.GetHeader("User-Agent"), embyRequestToken(c) != "")
-	c.JSON(401, gin.H{"Error": "Unauthorized", "ResponseStatus": gin.H{"ErrorCode": "Unauthorized"}})
+	embyError(c, http.StatusUnauthorized, "Unauthorized", "Unauthorized")
 }
 
 func embyNotFound(c *gin.Context) {
-	c.JSON(404, gin.H{"Error": "Not Found"})
+	embyError(c, http.StatusNotFound, "NotFound", "Not Found")
+}
+
+func embyError(c *gin.Context, status int, code, message string) {
+	c.JSON(status, gin.H{
+		"Error":          message,
+		"ResponseStatus": gin.H{"ErrorCode": code, "Message": message},
+	})
 }
 
 // embyEmptyListRoot 本服务无对应数据、但客户端页面一定会请求的顶层集合接口
@@ -578,7 +603,10 @@ func embyCompleteAuth(c *gin.Context, user *model.User, pw string) {
 		TokenHash:  media.HashToken(token),
 		LastSeenAt: time.Now(),
 	}
-	_ = db.CreateEmbyDevice(dev)
+	if err := db.CreateEmbyDevice(dev); err != nil {
+		embyError(c, http.StatusInternalServerError, "AuthenticationUnavailable", "Unable to create session")
+		return
+	}
 	// AuthenticationResult 必须含 SessionInfo：真实 Emby 固定返回
 	// {User, SessionInfo, AccessToken, ServerId}，缺失时严格解析的
 	// 客户端（如网易爆米花 Filmly）会把 200 登录当作连接错误反复重试。

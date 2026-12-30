@@ -342,6 +342,7 @@ type embyLibrary struct {
 
 	videoLibraryDefs      []embyVideoLibraryDef
 	visibleVideoLibraries map[string]bool
+	visibleMusicLibrary   bool
 	scanPathLibraries     map[uint]string
 	scanPathExplicit      map[uint]bool
 	// itemLibraries: 条目 ID -> lib-*（加载时按扫描路径/类型解析一次）
@@ -408,6 +409,10 @@ func (l *embyLibrary) isVideoLibraryVisible(id string) bool {
 	return l.videoLibraryDefs == nil && isEmbyVideoLibraryID(id)
 }
 
+func (l *embyLibrary) isMusicLibraryVisible() bool {
+	return l.visibleMusicLibrary || len(l.music) > 0 || (l.user != nil && userPathPrefix(l.user) == "")
+}
+
 // classifyVideoLibrary keeps browse and image indexes in the same library.
 func classifyVideoLibrary(it *model.MediaItem, cached string, paths map[uint]string, explicit ...map[uint]bool) string {
 	if it == nil {
@@ -469,6 +474,19 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 		return l, err
 	}
 	defs, pathLibraries, pathExplicit := resolveVideoLibraryDefinitions(paths)
+	// Preserve library IDs and classification while selecting artwork from
+	// scan paths that the requesting user can access.
+	visibleCovers := map[string]string{}
+	for _, sp := range paths {
+		id := pathLibraries[sp.ID]
+		if cover := strings.TrimSpace(sp.LibraryCover); id != "" && cover != "" &&
+			visibleCovers[id] == "" && CanUserAccessPath(user, sp.Path) {
+			visibleCovers[id] = cover
+		}
+	}
+	for i := range defs {
+		defs[i].Cover = visibleCovers[defs[i].ID]
+	}
 	l.videoLibraryDefs = defs
 	l.scanPathLibraries = pathLibraries
 	l.scanPathExplicit = pathExplicit
@@ -511,6 +529,18 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 				l.videos = append(l.videos, items[i])
 			} else {
 				l.music = append(l.music, items[i])
+			}
+		}
+	}
+	if enabled[model.MediaTypeMusic] && len(l.music) == 0 && userPathPrefix(user) != "" {
+		musicPaths, err := db.ListMediaScanPaths(model.MediaTypeMusic)
+		if err != nil {
+			return l, err
+		}
+		for _, path := range musicPaths {
+			if CanUserAccessPath(user, path.Path) {
+				l.visibleMusicLibrary = true
+				break
 			}
 		}
 	}
@@ -896,9 +926,13 @@ func (l *embyLibrary) findEpisode(id string) *embyEpisode {
 		return nil
 	}
 	item, err := db.GetMediaItemByID(itemID)
-	if err != nil || !CanUserAccessItem(l.user, item) {
+	if err != nil || item.MediaType != model.MediaTypeVideo || !CanUserAccessItem(l.user, item) {
 		return nil
 	}
+	return embyFindItemEpisode(item, id, wantSeason, num, l.seriesKeyOf(item), l.user)
+}
+
+func embyFindItemEpisode(item *model.MediaItem, id string, wantSeason, num int, seriesKey string, user *model.User) *embyEpisode {
 	season := item.Season
 	if season <= 0 {
 		season = 1
@@ -916,13 +950,17 @@ func (l *embyLibrary) findEpisode(id string) *embyEpisode {
 			if wantSeason > 0 && s != wantSeason {
 				continue
 			}
+			raw := embyEpisodePath(item, &ep)
+			if raw == "" || !CanUserAccessPath(user, raw) {
+				continue
+			}
 			return &embyEpisode{ID: id, Item: item, Episode: ep, Index: n, Season: s,
-				SeriesKey: l.seriesKeyOf(item), SeriesName: seriesNameOf(item)}
+				SeriesKey: seriesKey, SeriesName: seriesNameOf(item)}
 		}
 		return nil
 	}
 	return &embyEpisode{ID: id, Item: item, Index: num, Season: season,
-		SeriesKey: l.seriesKeyOf(item), SeriesName: seriesNameOf(item)}
+		SeriesKey: seriesKey, SeriesName: seriesNameOf(item)}
 }
 
 // resumeEpisodeID 根据「条目 + 集号」还原 Emby 集 ID。

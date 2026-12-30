@@ -232,7 +232,8 @@ func (a embyQualityScore) betterThan(b embyQualityScore) bool {
 }
 
 func TestEmbyResolvedVersionOrderAndDefault(t *testing.T) {
-	lib := &embyLibrary{videos: []model.MediaItem{
+	_, user := setupEmbySecurityTest(t)
+	lib := &embyLibrary{user: user, videos: []model.MediaItem{
 		{ID: 1, FileName: "Film.4320p.DV.iso"},
 		{ID: 2, FileName: "Film.1080p.DV.mkv"},
 		{ID: 3, FileName: "Film.2160p.mkv", MediaInfo: `{"bitrate":9000}`},
