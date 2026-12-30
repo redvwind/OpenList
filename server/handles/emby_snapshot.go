@@ -76,7 +76,8 @@ func embySnapshotFingerprint() string {
 		return ""
 	}
 	for i := range paths {
-		fmt.Fprintf(&b, "|%d:%s:%s:%s", paths[i].ID, paths[i].Path, paths[i].Name, paths[i].TypeTag)
+		fmt.Fprintf(&b, "|%d:%s:%s:%s:%s:%s:%d:%s", paths[i].ID, paths[i].Path, paths[i].Name, paths[i].TypeTag,
+			paths[i].LibraryName, paths[i].LibraryType, paths[i].LibrarySort, paths[i].LibraryCover)
 	}
 	enabled, err := enabledMediaTypes()
 	if err != nil {

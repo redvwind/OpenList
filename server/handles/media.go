@@ -108,6 +108,10 @@ type CreateMediaScanPathReq struct {
 	MergeDepth   int             `json:"merge_depth"`
 	TypeTag      string          `json:"type_tag"`
 	ContentTags  string          `json:"content_tags"`
+	LibraryName  string          `json:"library_name"`
+	LibraryType  string          `json:"library_type"`
+	LibrarySort  int             `json:"library_sort"`
+	LibraryCover string          `json:"library_cover"`
 	EnableScrape bool            `json:"enable_scrape"`
 }
 
@@ -145,12 +149,17 @@ func CreateMediaScanPath(c *gin.Context) {
 		MergeDepth:   clampMergeDepth(req.MergeDepth),
 		TypeTag:      req.TypeTag,
 		ContentTags:  req.ContentTags,
+		LibraryName:  strings.TrimSpace(req.LibraryName),
+		LibraryType:  normalizeLibraryType(req.LibraryType),
+		LibrarySort:  req.LibrarySort,
+		LibraryCover: strings.TrimSpace(req.LibraryCover),
 		EnableScrape: req.EnableScrape,
 	}
 	if err := db.CreateMediaScanPath(sp); err != nil {
 		common.ErrorResp(c, err, 500)
 		return
 	}
+	resetEmbyImageLibraryDefsCache()
 	common.SuccessResp(c, sp)
 }
 
@@ -163,6 +172,10 @@ type UpdateMediaScanPathReq struct {
 	MergeDepth   int    `json:"merge_depth"`
 	TypeTag      string `json:"type_tag"`
 	ContentTags  string `json:"content_tags"`
+	LibraryName  string `json:"library_name"`
+	LibraryType  string `json:"library_type"`
+	LibrarySort  int    `json:"library_sort"`
+	LibraryCover string `json:"library_cover"`
 	EnableScrape bool   `json:"enable_scrape"`
 }
 
@@ -184,11 +197,16 @@ func UpdateMediaScanPath(c *gin.Context) {
 	sp.MergeDepth = clampMergeDepth(req.MergeDepth)
 	sp.TypeTag = req.TypeTag
 	sp.ContentTags = req.ContentTags
+	sp.LibraryName = strings.TrimSpace(req.LibraryName)
+	sp.LibraryType = normalizeLibraryType(req.LibraryType)
+	sp.LibrarySort = req.LibrarySort
+	sp.LibraryCover = strings.TrimSpace(req.LibraryCover)
 	sp.EnableScrape = req.EnableScrape
 	if err := db.UpdateMediaScanPath(sp); err != nil {
 		common.ErrorResp(c, err, 500)
 		return
 	}
+	resetEmbyImageLibraryDefsCache()
 	common.SuccessResp(c)
 }
 
@@ -204,6 +222,7 @@ func DeleteMediaScanPath(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
+	resetEmbyImageLibraryDefsCache()
 	common.SuccessResp(c)
 }
 
@@ -1449,6 +1468,7 @@ func ImportMediaDB(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
+	resetEmbyImageLibraryDefsCache()
 
 	// 2) 再导入条目，根据 idMap 把 scan_path_id 重定向到新ID
 	// 修正每个条目的 scan_path_id：

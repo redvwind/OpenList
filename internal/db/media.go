@@ -1053,6 +1053,10 @@ func ImportMediaScanPaths(paths []model.MediaScanPath) (idMap map[uint]uint, cre
 		existing.MergeDepth = p.MergeDepth
 		existing.TypeTag = p.TypeTag
 		existing.ContentTags = p.ContentTags
+		existing.LibraryName = p.LibraryName
+		existing.LibraryType = p.LibraryType
+		existing.LibrarySort = p.LibrarySort
+		existing.LibraryCover = p.LibraryCover
 		existing.EnableScrape = p.EnableScrape
 		if e := db.Save(&existing).Error; e != nil {
 			return idMap, created, updated, e

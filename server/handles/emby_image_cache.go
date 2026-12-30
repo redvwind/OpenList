@@ -255,25 +255,23 @@ func buildEmbyImageIndex() map[string][]uint {
 		return nil
 	}
 	// series key 带媒体库隔离，需要扫描路径->库映射，与 loadEmbyLibrary 同法
-	lib := &embyLibrary{
-		scanPathLibraries: map[uint]string{},
-		itemLibraries:     map[uint]string{},
-	}
 	paths, err := db.ListMediaScanPaths(model.MediaTypeVideo)
 	if err != nil {
 		return nil
 	}
-	for i := range paths {
-		if l := videoLibraryForScanPath(&paths[i]); l != "" {
-			lib.scanPathLibraries[paths[i].ID] = l
-		}
+	defs, pathLibraries, pathExplicit := resolveVideoLibraryDefinitions(paths)
+	lib := &embyLibrary{
+		videoLibraryDefs:  defs,
+		scanPathLibraries: pathLibraries,
+		scanPathExplicit:  pathExplicit,
+		itemLibraries:     map[uint]string{},
 	}
 	for i := range rows {
 		it := &rows[i]
 		if it.MediaType != model.MediaTypeVideo {
 			continue
 		}
-		lib.itemLibraries[it.ID] = classifyVideoLibrary(it, "", lib.scanPathLibraries)
+		lib.itemLibraries[it.ID] = classifyVideoLibrary(it, "", lib.scanPathLibraries, lib.scanPathExplicit)
 	}
 
 	index := map[string][]uint{}
@@ -388,7 +386,7 @@ func buildEmbyImageIndex() map[string][]uint {
 func embyImageResolveCandidates(id string) (orig string, candidates []uint) {
 	id = strings.TrimSpace(id)
 	switch {
-	case id == "root" || isEmbyVideoLibraryID(id) || id == embyLibMusic:
+	case id == "root" || isEmbyVideoLibraryID(id) || strings.HasPrefix(id, "lib-custom-") || id == embyLibMusic:
 		return id, nil
 	case strings.HasPrefix(id, "mv-"), strings.HasPrefix(id, "so-"):
 		n, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(id, "mv-"), "so-"), 10, 64)
@@ -412,7 +410,89 @@ func embyImageResolveCandidates(id string) (orig string, candidates []uint) {
 				return libID, nil
 			}
 		}
-		ids, _ := embyImageIndexLookup(id)
+		ids, found := embyImageIndexLookup(id)
+		if found && len(ids) > 0 {
+			return id, ids
+		}
+		if libID, ok := embyImageLibraryIDFromExternal(id); ok {
+			return libID, nil
+		}
 		return id, ids
 	}
+}
+
+const embyImageLibraryDefsTTL = 5 * time.Second
+
+type embyImageLibraryDefsCache struct {
+	mu      sync.Mutex
+	defs    []embyVideoLibraryDef
+	byID    map[string]embyVideoLibraryDef
+	expires time.Time
+	dbPtr   *gorm.DB
+}
+
+var embyImageLibraryDefsCacheState = &embyImageLibraryDefsCache{}
+
+func resetEmbyImageLibraryDefsCache() {
+	c := embyImageLibraryDefsCacheState
+	c.mu.Lock()
+	c.defs = nil
+	c.byID = nil
+	c.expires = time.Time{}
+	c.dbPtr = nil
+	c.mu.Unlock()
+}
+
+func embyVideoLibraryDefsCached() []embyVideoLibraryDef {
+	now := time.Now()
+	c := embyImageLibraryDefsCacheState
+	c.mu.Lock()
+	if c.dbPtr == db.GetDb() && c.byID != nil && now.Before(c.expires) {
+		defs := c.defs
+		c.mu.Unlock()
+		return defs
+	}
+	c.mu.Unlock()
+	paths, err := db.ListMediaScanPaths(model.MediaTypeVideo)
+	if err != nil {
+		return nil
+	}
+	defs, _, _ := resolveVideoLibraryDefinitions(paths)
+	byID := make(map[string]embyVideoLibraryDef, len(defs))
+	for _, def := range defs {
+		byID[def.ID] = def
+	}
+	c.mu.Lock()
+	c.defs = defs
+	c.byID = byID
+	c.expires = now.Add(embyImageLibraryDefsTTL)
+	c.dbPtr = db.GetDb()
+	c.mu.Unlock()
+	return defs
+}
+
+func embyImageLibraryDefByID(id string) (embyVideoLibraryDef, bool) {
+	if id == "" {
+		return embyVideoLibraryDef{}, false
+	}
+	if db.GetDb() != nil {
+		for _, def := range embyVideoLibraryDefsCached() {
+			if def.ID == id {
+				return def, true
+			}
+		}
+	}
+	return legacyVideoLibraryDefByID(id)
+}
+
+func embyImageLibraryIDFromExternal(id string) (string, bool) {
+	if db.GetDb() == nil || id == "" {
+		return "", false
+	}
+	for _, def := range embyVideoLibraryDefsCached() {
+		if id == embyNumericID(def.ID) || id == embyGUID(def.ID) {
+			return def.ID, true
+		}
+	}
+	return "", false
 }

@@ -1,6 +1,8 @@
 package handles
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	stdpath "path"
@@ -11,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/media"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 )
 
@@ -26,19 +29,37 @@ const (
 	embyLibMusic   = "lib-music"
 )
 
+const (
+	embyLegacySortMovie   = 10
+	embyLegacySortTV      = 20
+	embyLegacySortAnime   = 30
+	embyLegacySortVariety = 40
+	embyCustomSortDefault = 100
+)
+
 type embyVideoLibraryDef struct {
 	ID             string
 	Name           string
 	CollectionType string
 	ViewType       string
 	Subviews       []string
+	Sort           int
+	Cover          string
 }
 
 var embyVideoLibraries = []embyVideoLibraryDef{
-	{ID: embyLibMovie, Name: "电影", CollectionType: "movies", ViewType: "movies", Subviews: []string{"movies"}},
-	{ID: embyLibTV, Name: "电视剧", CollectionType: "tvshows", ViewType: "tvshows"},
-	{ID: embyLibAnime, Name: "动漫（含剧场版）", CollectionType: "tvshows", ViewType: "tvshows"},
-	{ID: embyLibVariety, Name: "综艺", CollectionType: "tvshows", ViewType: "tvshows"},
+	{ID: embyLibMovie, Name: "电影", CollectionType: "movies", ViewType: "movies", Subviews: []string{"movies"}, Sort: embyLegacySortMovie, Cover: "movie"},
+	{ID: embyLibTV, Name: "电视剧", CollectionType: "tvshows", ViewType: "tvshows", Sort: embyLegacySortTV, Cover: "tv"},
+	{ID: embyLibAnime, Name: "动漫（含剧场版）", CollectionType: "tvshows", ViewType: "tvshows", Sort: embyLegacySortAnime, Cover: "anime"},
+	{ID: embyLibVariety, Name: "综艺", CollectionType: "tvshows", ViewType: "tvshows", Sort: embyLegacySortVariety, Cover: "variety"},
+}
+
+var legacyVideoLibraryAliases = map[string]string{
+	"电影":       embyLibMovie,
+	"电视剧":      embyLibTV,
+	"动漫":       embyLibAnime,
+	"动漫（含剧场版）": embyLibAnime,
+	"综艺":       embyLibVariety,
 }
 
 func isEmbyVideoLibraryID(id string) bool {
@@ -47,6 +68,146 @@ func isEmbyVideoLibraryID(id string) bool {
 		return true
 	}
 	return false
+}
+
+func legacyVideoLibraryDefByID(id string) (embyVideoLibraryDef, bool) {
+	for _, def := range embyVideoLibraries {
+		if def.ID == id {
+			return def, true
+		}
+	}
+	return embyVideoLibraryDef{}, false
+}
+
+func normalizeLibraryType(s string) string {
+	switch v := strings.ToLower(strings.TrimSpace(s)); v {
+	case "movies", "tvshows", "mixed":
+		return v
+	}
+	return ""
+}
+
+func customVideoLibraryID(name, collectionType string) string {
+	sum := sha256.Sum256([]byte(name + "\x00" + collectionType))
+	return "lib-custom-" + hex.EncodeToString(sum[:])[:16]
+}
+
+func inferCustomVideoLibraryCollectionType(name string, sp *model.MediaScanPath) string {
+	for _, libID := range []string{libraryForPathText(name), videoLibraryForScanPath(sp)} {
+		switch libID {
+		case embyLibMovie:
+			return "movies"
+		case embyLibTV, embyLibAnime, embyLibVariety:
+			return "tvshows"
+		}
+	}
+	switch media.VideoTypeForTypeTag(sp.TypeTag) {
+	case "movie":
+		return "movies"
+	case "tv":
+		return "tvshows"
+	}
+	return "tvshows"
+}
+
+func sortVideoLibraryDefs(defs []embyVideoLibraryDef) {
+	sort.SliceStable(defs, func(i, j int) bool {
+		if defs[i].Sort != defs[j].Sort {
+			return defs[i].Sort < defs[j].Sort
+		}
+		if defs[i].Name != defs[j].Name {
+			return defs[i].Name < defs[j].Name
+		}
+		return defs[i].ID < defs[j].ID
+	})
+}
+
+func resolveVideoLibraryDefinitions(paths []model.MediaScanPath) ([]embyVideoLibraryDef, map[uint]string, map[uint]bool) {
+	type accumulator struct {
+		def           embyVideoLibraryDef
+		hasExplicit   bool
+		minSort       int
+		coverAssigned bool
+	}
+	accs := map[string]*accumulator{}
+	var order []string
+	add := func(def embyVideoLibraryDef) *accumulator {
+		a := &accumulator{def: def}
+		accs[def.ID] = a
+		order = append(order, def.ID)
+		return a
+	}
+	for _, def := range embyVideoLibraries {
+		add(def)
+	}
+	pathLibraries := map[uint]string{}
+	pathExplicit := map[uint]bool{}
+	apply := func(id string, sortVal int, cover string) {
+		a := accs[id]
+		if a == nil {
+			return
+		}
+		if sortVal != 0 && (!a.hasExplicit || sortVal < a.minSort) {
+			a.hasExplicit = true
+			a.minSort = sortVal
+		}
+		cover = strings.TrimSpace(cover)
+		if cover != "" && !a.coverAssigned {
+			a.def.Cover = cover
+			a.coverAssigned = true
+		}
+	}
+	for i := range paths {
+		sp := &paths[i]
+		name := strings.TrimSpace(sp.LibraryName)
+		cover := strings.TrimSpace(sp.LibraryCover)
+		if name == "" {
+			if libID := videoLibraryForScanPath(sp); libID != "" {
+				apply(libID, sp.LibrarySort, cover)
+				pathLibraries[sp.ID] = libID
+			}
+			continue
+		}
+		pathExplicit[sp.ID] = true
+		var libID string
+		if alias, ok := legacyVideoLibraryAliases[name]; ok {
+			libID = alias
+		} else {
+			collectionType := normalizeLibraryType(sp.LibraryType)
+			if collectionType == "" {
+				collectionType = inferCustomVideoLibraryCollectionType(name, sp)
+			}
+			libID = customVideoLibraryID(name, collectionType)
+			if accs[libID] == nil {
+				def := embyVideoLibraryDef{
+					ID:             libID,
+					Name:           name,
+					CollectionType: collectionType,
+					ViewType:       collectionType,
+					Sort:           embyCustomSortDefault,
+				}
+				if collectionType == "mixed" {
+					def.ViewType = ""
+				}
+				if collectionType == "movies" {
+					def.Subviews = []string{"movies"}
+				}
+				add(def)
+			}
+		}
+		apply(libID, sp.LibrarySort, cover)
+		pathLibraries[sp.ID] = libID
+	}
+	defs := make([]embyVideoLibraryDef, 0, len(order))
+	for _, id := range order {
+		a := accs[id]
+		if a.hasExplicit {
+			a.def.Sort = a.minSort
+		}
+		defs = append(defs, a.def)
+	}
+	sortVideoLibraryDefs(defs)
+	return defs, pathLibraries, pathExplicit
 }
 
 func normalizeLibraryKey(s string) string {
@@ -179,8 +340,10 @@ type embyLibrary struct {
 	videos []model.MediaItem
 	music  []model.MediaItem
 
-	// scanPathLibraries: 扫描路径 ID -> lib-*（仅视频路径）
-	scanPathLibraries map[uint]string
+	videoLibraryDefs      []embyVideoLibraryDef
+	visibleVideoLibraries map[string]bool
+	scanPathLibraries     map[uint]string
+	scanPathExplicit      map[uint]bool
 	// itemLibraries: 条目 ID -> lib-*（加载时按扫描路径/类型解析一次）
 	itemLibraries map[uint]string
 
@@ -211,13 +374,56 @@ func (l *embyLibrary) libraryOf(it *model.MediaItem) string {
 	if l == nil || it == nil {
 		return classifyVideoLibrary(it, "", nil)
 	}
-	return classifyVideoLibrary(it, l.itemLibraries[it.ID], l.scanPathLibraries)
+	return classifyVideoLibrary(it, l.itemLibraries[it.ID], l.scanPathLibraries, l.scanPathExplicit)
+}
+
+func (l *embyLibrary) resolvedVideoLibraryDefs() []embyVideoLibraryDef {
+	if l != nil && l.videoLibraryDefs != nil {
+		return l.videoLibraryDefs
+	}
+	return embyVideoLibraries
+}
+
+func (l *embyLibrary) videoLibraryByID(id string) (embyVideoLibraryDef, bool) {
+	for _, def := range l.resolvedVideoLibraryDefs() {
+		if def.ID == id {
+			return def, true
+		}
+	}
+	return embyVideoLibraryDef{}, false
+}
+
+func (l *embyLibrary) isVideoLibraryID(id string) bool {
+	_, ok := l.videoLibraryByID(id)
+	return ok
+}
+
+func (l *embyLibrary) isVideoLibraryVisible(id string) bool {
+	if l == nil {
+		return false
+	}
+	if l.visibleVideoLibraries != nil {
+		return l.visibleVideoLibraries[id]
+	}
+	return l.videoLibraryDefs == nil && isEmbyVideoLibraryID(id)
 }
 
 // classifyVideoLibrary keeps browse and image indexes in the same library.
-func classifyVideoLibrary(it *model.MediaItem, cached string, paths map[uint]string) string {
+func classifyVideoLibrary(it *model.MediaItem, cached string, paths map[uint]string, explicit ...map[uint]bool) string {
 	if it == nil {
 		return embyLibTV
+	}
+	var explicitPaths map[uint]bool
+	if len(explicit) > 0 {
+		explicitPaths = explicit[0]
+	}
+	if it.ScanPathID != 0 && explicitPaths != nil && explicitPaths[it.ScanPathID] {
+		if lib := paths[it.ScanPathID]; lib != "" {
+			return lib
+		}
+		if cached != "" {
+			return cached
+		}
 	}
 	if isRealityGenreItem(it) {
 		return embyLibVariety
@@ -250,19 +456,39 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 
 func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 	l := &embyLibrary{
-		user:              user,
-		scanPathLibraries: map[uint]string{},
-		itemLibraries:     map[uint]string{},
-		userData:          map[[2]uint]*model.MediaUserData{},
-		ids:               map[string]string{},
+		user:                  user,
+		visibleVideoLibraries: map[string]bool{},
+		scanPathLibraries:     map[uint]string{},
+		scanPathExplicit:      map[uint]bool{},
+		itemLibraries:         map[uint]string{},
+		userData:              map[[2]uint]*model.MediaUserData{},
+		ids:                   map[string]string{},
 	}
 	paths, err := db.ListMediaScanPaths(model.MediaTypeVideo)
 	if err != nil {
 		return l, err
 	}
-	for i := range paths {
-		if lib := videoLibraryForScanPath(&paths[i]); lib != "" {
-			l.scanPathLibraries[paths[i].ID] = lib
+	defs, pathLibraries, pathExplicit := resolveVideoLibraryDefinitions(paths)
+	l.videoLibraryDefs = defs
+	l.scanPathLibraries = pathLibraries
+	l.scanPathExplicit = pathExplicit
+	defIDs := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		defIDs[def.ID] = true
+	}
+	if len(paths) == 0 {
+		for _, def := range embyVideoLibraries {
+			l.visibleVideoLibraries[def.ID] = true
+		}
+	} else {
+		for i := range paths {
+			libID := pathLibraries[paths[i].ID]
+			if libID == "" || !defIDs[libID] {
+				continue
+			}
+			if CanUserAccessPath(user, paths[i].Path) {
+				l.visibleVideoLibraries[libID] = true
+			}
 		}
 	}
 	enabled, err := enabledMediaTypes()
@@ -290,7 +516,11 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 	}
 	for i := range l.videos {
 		it := &l.videos[i]
-		l.itemLibraries[it.ID] = classifyVideoLibrary(it, "", l.scanPathLibraries)
+		libID := classifyVideoLibrary(it, "", l.scanPathLibraries, l.scanPathExplicit)
+		l.itemLibraries[it.ID] = libID
+		if defIDs[libID] {
+			l.visibleVideoLibraries[libID] = true
+		}
 	}
 	ids := make([]uint, 0, len(l.videos)+len(l.music))
 	for _, it := range l.videos {
@@ -353,10 +583,9 @@ func (l *embyLibrary) registerIDs() {
 		l.ids[embyGUID(orig)] = orig
 	}
 	register("root")
-	register(embyLibMovie)
-	register(embyLibTV)
-	register(embyLibAnime)
-	register(embyLibVariety)
+	for _, def := range l.resolvedVideoLibraryDefs() {
+		register(def.ID)
+	}
 	register(embyLibMusic)
 	for i := range l.videos {
 		register(fmt.Sprintf("mv-%d", l.videos[i].ID))

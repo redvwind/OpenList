@@ -305,7 +305,7 @@ func embyChildren(c *gin.Context, lib *embyLibrary, parentID string) {
 
 func embyLatest(c *gin.Context, lib *embyLibrary) {
 	// 客户端按媒体库分别请求"最近添加"：带 ParentId 时只返回该库内容，避免电影/电视剧/音乐互相串
-	if pid := lib.origID(c.Query("ParentId")); isEmbyVideoLibraryID(pid) || pid == embyLibMusic {
+	if pid := lib.origID(c.Query("ParentId")); lib.isVideoLibraryID(pid) || pid == embyLibMusic {
 		items := filterEmbyItems(lib.childrenOf(pid), c)
 		sort.SliceStable(items, func(i, j int) bool { return items[i].DateCreated > items[j].DateCreated })
 		_, limit := embyPaging(c)

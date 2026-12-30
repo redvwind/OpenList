@@ -27,6 +27,9 @@ func TestVideoTypeForTypeTag(t *testing.T) {
 		"tvshows":    videoTypeTV,
 		"动漫":         videoTypeTV,
 		"综艺":         videoTypeTV,
+		"漫剧":         videoTypeTV,
+		"短剧":         videoTypeTV,
+		"MANJU":      videoTypeTV,
 		"纪录片":        videoTypeTV,
 		"国产剧":        videoTypeTV,
 		"电视剧(国产)":    videoTypeTV,
@@ -415,8 +418,8 @@ func TestWalkMergeFoldersDepthLimit(t *testing.T) {
 
 func TestWalkMergeDepthFiltersExtrasBeforeFallback(t *testing.T) {
 	tree := map[string][]string{
-		"/TV":          {"剧A/"},
-		"/TV/剧A":       {"01.mkv", "Extras/", "Subs/"},
+		"/TV":           {"剧A/"},
+		"/TV/剧A":        {"01.mkv", "Extras/", "Subs/"},
 		"/TV/剧A/Extras": {"trailer.mkv"},
 	}
 	got := collectDepth(t, tree, "/TV", 3)
@@ -427,8 +430,8 @@ func TestWalkMergeDepthFiltersExtrasBeforeFallback(t *testing.T) {
 
 func TestWalkMergeDepthKeepsIntermediateMedia(t *testing.T) {
 	tree := map[string][]string{
-		"/TV":            {"剧A/"},
-		"/TV/剧A":         {"Special.mkv", "Season 1/"},
+		"/TV":             {"剧A/"},
+		"/TV/剧A":          {"Special.mkv", "Season 1/"},
 		"/TV/剧A/Season 1": {"01.mkv"},
 	}
 	got := collectDepth(t, tree, "/TV", 3)
