@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"hash/fnv"
+	"net/http"
+	"net/url"
 	stdpath "path"
 	"regexp"
 	"strconv"
@@ -56,10 +58,10 @@ type embyMediaSource struct {
 	Type                       string
 	Container                  string `json:",omitempty"`
 	Name                       string `json:",omitempty"`
-	Size                       int64  `json:",omitempty"`
+	Size                       int64
 	IsRemote                   bool
 	ETag                       string `json:",omitempty"`
-	RunTimeTicks               int64  `json:",omitempty"`
+	RunTimeTicks               int64
 	ReadAtNativeFramerate      bool
 	IgnoreDts                  bool
 	IgnoreIndex                bool
@@ -76,7 +78,7 @@ type embyMediaSource struct {
 	MediaStreams               []embyMediaStream
 	MediaAttachments           []any
 	Formats                    []string
-	Bitrate                    int `json:",omitempty"`
+	Bitrate                    int
 	RequiredHttpHeaders        map[string]string
 	DirectStreamUrl            string `json:",omitempty"`
 	AddApiKeyToDirectStreamUrl bool
@@ -172,33 +174,33 @@ type embyItem struct {
 	ViewType            string `json:",omitempty"`
 	// Subviews 是电影库页面的必需字段：客户端 videos.js 直接读取
 	// item.Subviews 并调用 .includes()，缺失会抛 undefined.includes 导致整页报错
-	Subviews                     []string `json:",omitempty"`
-	EndDate                      string   `json:",omitempty"`
-	Status                       string   `json:",omitempty"`
-	PlayAccess                   string   `json:",omitempty"`
-	Video3DFormat                string   `json:",omitempty"`
-	PreferredMetadataLanguage    string   `json:",omitempty"`
-	PreferredMetadataCountryCode string   `json:",omitempty"`
-	CleanName                    string   `json:",omitempty"`
-	PresentationUniqueKey        string   `json:",omitempty"`
-	ShortOverview                string   `json:",omitempty"`
-	HomePageUrl                  string   `json:",omitempty"`
-	SeriesPrimaryImageTag        string   `json:",omitempty"`
-	PrimaryImageTag              string   `json:",omitempty"`
-	ParentThumbItemId            string   `json:",omitempty"`
-	ParentThumbImageTag          string   `json:",omitempty"`
-	ParentPrimaryImageItemId     string   `json:",omitempty"`
-	ParentPrimaryImageTag        string   `json:",omitempty"`
-	AlbumPrimaryImageTag         string   `json:",omitempty"`
-	ParentBackdropItemId         string   `json:",omitempty"`
-	AirTime                      string   `json:",omitempty"`
-	PrimaryImageAspectRatio      float64  `json:",omitempty"`
-	CriticRating                 float64  `json:",omitempty"`
-	MediaSourceCount             int      `json:",omitempty"`
-	LocalTrailerCount            int      `json:",omitempty"`
-	RecursiveItemCount           int      `json:",omitempty"`
-	SpecialFeatureCount          int      `json:",omitempty"`
-	PartCount                    int      `json:",omitempty"`
+	Subviews                     []string
+	EndDate                      string  `json:",omitempty"`
+	Status                       string  `json:",omitempty"`
+	PlayAccess                   string  `json:",omitempty"`
+	Video3DFormat                string  `json:",omitempty"`
+	PreferredMetadataLanguage    string  `json:",omitempty"`
+	PreferredMetadataCountryCode string  `json:",omitempty"`
+	CleanName                    string  `json:",omitempty"`
+	PresentationUniqueKey        string  `json:",omitempty"`
+	ShortOverview                string  `json:",omitempty"`
+	HomePageUrl                  string  `json:",omitempty"`
+	SeriesPrimaryImageTag        string  `json:",omitempty"`
+	PrimaryImageTag              string  `json:",omitempty"`
+	ParentThumbItemId            string  `json:",omitempty"`
+	ParentThumbImageTag          string  `json:",omitempty"`
+	ParentPrimaryImageItemId     string  `json:",omitempty"`
+	ParentPrimaryImageTag        string  `json:",omitempty"`
+	AlbumPrimaryImageTag         string  `json:",omitempty"`
+	ParentBackdropItemId         string  `json:",omitempty"`
+	AirTime                      string  `json:",omitempty"`
+	PrimaryImageAspectRatio      float64 `json:",omitempty"`
+	CriticRating                 float64 `json:",omitempty"`
+	MediaSourceCount             int     `json:",omitempty"`
+	LocalTrailerCount            int     `json:",omitempty"`
+	RecursiveItemCount           int     `json:",omitempty"`
+	SpecialFeatureCount          int     `json:",omitempty"`
+	PartCount                    int     `json:",omitempty"`
 	IsHD                         bool
 	CanDelete                    bool
 	CanDownload                  bool
@@ -323,6 +325,9 @@ func (e embyItem) MarshalJSON() ([]byte, error) {
 	if a.Chapters == nil {
 		a.Chapters = []any{}
 	}
+	if a.Subviews == nil {
+		a.Subviews = []string{}
+	}
 	if a.Tags == nil {
 		a.Tags = []string{}
 	}
@@ -350,6 +355,14 @@ type embyQueryResult struct {
 	Items            []*embyItem
 	TotalRecordCount int
 	StartIndex       int
+}
+
+func (r embyQueryResult) MarshalJSON() ([]byte, error) {
+	type alias embyQueryResult
+	if r.Items == nil {
+		r.Items = []*embyItem{}
+	}
+	return json.Marshal(alias(r))
 }
 
 type embyUserDto struct {
@@ -444,37 +457,107 @@ func embyAuthorizationValue(v string) (string, bool) {
 	return "", false
 }
 
-func embyRequestToken(c *gin.Context) string {
-	// Emby Windows 等客户端会把 X-Emby-Token 直接放在 URL query 里，
-	// 必须与 api_key / ApiKey 一起解析，否则登录成功后每个请求仍是 401
-	for key, values := range c.Request.URL.Query() {
-		if len(values) == 0 || values[0] == "" {
+// Parse quoted and bare token parameters and treat malformed token parameters
+// as supplied credentials. Keep quoted device metadata intact.
+var embyAuthParamRe = regexp.MustCompile(`(?i)(?:^|,)\s*([a-z]+)\s*=\s*(?:"([^"]*)"|([^,]*))`)
+
+var embyTokenNames = []string{"api_key", "ApiKey", "X-Emby-Token", "X-MediaBrowser-Token"}
+var embyTokenHeaders = embyTokenNames[2:]
+var embyAuthHeaders = []string{"X-Emby-Authorization", "X-MediaBrowser-Authorization", "Authorization"}
+
+// embyRequestCredential preserves query-before-header precedence. Conflicting
+// values within the winning transport are rejected, including duplicate keys.
+func embyRequestCredential(c *gin.Context) (token string, present bool) {
+	var conflict bool
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if present && token != value {
+			conflict = true
+		}
+		token, present = value, true
+	}
+	for _, field := range strings.Split(c.Request.URL.RawQuery, "&") {
+		key, value, _ := strings.Cut(field, "=")
+		key, err := url.QueryUnescape(key)
+		if err != nil || !embyInList(embyTokenNames, key) {
 			continue
 		}
-		switch {
-		case strings.EqualFold(key, "api_key"),
-			strings.EqualFold(key, "ApiKey"),
-			strings.EqualFold(key, "X-Emby-Token"),
-			strings.EqualFold(key, "X-MediaBrowser-Token"):
-			return strings.TrimSpace(values[0])
+		value, err = url.QueryUnescape(value)
+		if err != nil {
+			conflict = true
+		}
+		add(value)
+	}
+	if !present {
+		for _, header := range embyTokenHeaders {
+			for _, value := range c.Request.Header.Values(header) {
+				add(value)
+			}
 		}
 	}
-	for _, h := range []string{"X-Emby-Token", "X-MediaBrowser-Token"} {
-		if t := strings.TrimSpace(c.GetHeader(h)); t != "" {
-			return t
+	if !present {
+		for _, header := range embyAuthHeaders {
+			for _, value := range c.Request.Header.Values(header) {
+				if params, ok := embyAuthorizationValue(value); ok {
+					value = params
+				} else if header == "Authorization" {
+					if strings.TrimSpace(value) != "" {
+						add("")
+					}
+					continue
+				}
+				for _, m := range embyAuthParamRe.FindAllStringSubmatchIndex(value, -1) {
+					if !strings.EqualFold(value[m[2]:m[3]], "token") {
+						continue
+					}
+					if m[4] >= 0 {
+						rest := strings.TrimSpace(value[m[1]:])
+						if rest == "" || strings.HasPrefix(rest, ",") {
+							add(value[m[4]:m[5]])
+						} else {
+							add("")
+						}
+					} else {
+						add(value[m[6]:m[7]])
+					}
+				}
+			}
 		}
 	}
-	if v := c.GetHeader("X-Emby-Authorization"); v != "" {
-		if t, ok := embyParseAuthHeader(v)["token"]; ok && t != "" {
-			return t
-		}
+	if conflict {
+		return "", true
 	}
-	if v, ok := embyAuthorizationValue(c.GetHeader("Authorization")); ok {
-		if t, ok := embyParseAuthHeader(v)["token"]; ok && t != "" {
-			return t
-		}
+	return token, present
+}
+
+func embyRequestToken(c *gin.Context) string {
+	token, _ := embyRequestCredential(c)
+	return token
+}
+
+// Keep CDN negotiation headers without forwarding Emby session credentials.
+func embyStorageHeaders(c *gin.Context) http.Header {
+	h := c.Request.Header.Clone()
+	for _, name := range embyTokenHeaders {
+		h.Del(name)
 	}
-	return ""
+	for _, name := range embyAuthHeaders {
+		h.Del(name)
+	}
+	h.Del("Cookie")
+	return h
+}
+
+// A failed credential may never fall back to an anonymous media response.
+func embyAuthOptional(c *gin.Context) (*model.User, bool) {
+	if _, present := embyRequestCredential(c); !present {
+		return nil, true
+	}
+	user, ok := embyAuth(c)
+	if !ok && !c.IsAborted() {
+		embyUnauthorized(c)
+	}
+	return user, ok
 }
 
 // embyAuthInfo 返回客户端上报的设备信息。
@@ -483,10 +566,17 @@ func embyRequestToken(c *gin.Context) string {
 // 因此后者缺失时回退到前者。
 func embyAuthInfo(c *gin.Context) map[string]string {
 	out := map[string]string{}
-	if v := c.GetHeader("X-Emby-Authorization"); v != "" {
-		out = embyParseAuthHeader(v)
-	} else if v, ok := embyAuthorizationValue(c.GetHeader("Authorization")); ok {
-		out = embyParseAuthHeader(v)
+	for _, header := range embyAuthHeaders {
+		v := c.GetHeader(header)
+		if params, ok := embyAuthorizationValue(v); ok {
+			v = params
+		} else if header == "Authorization" {
+			continue
+		}
+		if v != "" {
+			out = embyParseAuthHeader(v)
+			break
+		}
 	}
 	// 部分客户端（如网易爆米花 Filmly）不用 Authorization 头，
 	// 而是把设备信息放在独立的 X-Emby-* 头 / query 里，逐项补齐。

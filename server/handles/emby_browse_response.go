@@ -396,7 +396,7 @@ func (l *embyLibrary) viewItems() []*embyItem {
 			out = append(out, view)
 		}
 	}
-	if MediaTypeEnabled(model.MediaTypeMusic) {
+	if MediaTypeEnabled(model.MediaTypeMusic) && l.isMusicLibraryVisible() {
 		view := &embyItem{
 			Name: "Music", SortName: "Music", ServerId: embyServerID(),
 			Id: l.guid(embyLibMusic), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
@@ -413,7 +413,7 @@ func (l *embyLibrary) viewItems() []*embyItem {
 func embyViews(c *gin.Context, user *model.User) {
 	lib := loadEmbyLibrary(user)
 	items := lib.viewItems()
-	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
+	c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items)})
 }
 
 // embyHomeSections 返回服务端首页分区配置（Emby 4.10+ 客户端直接使用）。

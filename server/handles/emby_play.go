@@ -2,6 +2,8 @@ package handles
 
 import (
 	"fmt"
+	stdfs "io/fs"
+	"math"
 	"net/http"
 	"net/url"
 	stdpath "path"
@@ -61,6 +63,21 @@ func playTargetForMovieItem(it *model.MediaItem, progressItemID uint) *embyPlayT
 	}
 }
 
+// Nested season directories are valid. Dot segments and platform-specific
+// separators are excluded before joining scanner metadata to the folder.
+func embyEpisodePath(item *model.MediaItem, ep *model.EpisodeInfo) string {
+	if ep.FileName == "" {
+		if !item.IsFolder {
+			return MediaItemFilePath(item)
+		}
+		return ""
+	}
+	if ep.FileName == "." || !stdfs.ValidPath(ep.FileName) || strings.ContainsAny(ep.FileName, "\\\x00") {
+		return ""
+	}
+	return MediaEpisodeFilePath(item, ep)
+}
+
 func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 	id = l.origID(id)
 	switch {
@@ -70,10 +87,10 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 			return nil, false
 		}
 		if it, ok := l.videoByID[uint(n)]; ok {
-			return playTargetForMovieItem(it, l.movieGroupRepresentativeItemID(it.ID)), true
+			return l.scopedMovieTarget(it)
 		}
-		if it, err := db.GetMediaItemByID(uint(n)); err == nil && CanUserAccessItem(l.user, it) {
-			return playTargetForMovieItem(it, l.movieGroupRepresentativeItemID(it.ID)), true
+		if it, err := db.GetMediaItemByID(uint(n)); err == nil && it.MediaType == model.MediaTypeVideo && CanUserAccessItem(l.user, it) {
+			return l.scopedMovieTarget(it)
 		}
 	case strings.HasPrefix(id, "so-"):
 		it, ok := l.songByID(id)
@@ -90,10 +107,7 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		if ep == nil {
 			return nil, false
 		}
-		raw := MediaItemFilePath(ep.Item)
-		if ep.Episode.FileName != "" {
-			raw = stdpath.Join(mediaFolderOf(ep.Item), ep.Item.FileName, ep.Episode.FileName)
-		}
+		raw := embyEpisodePath(ep.Item, &ep.Episode)
 		return &embyPlayTarget{
 			Item: ep.Item, Episode: &ep.Episode, RawPath: raw, Container: embyExt(raw),
 			Size: ep.Item.FileSize, Name: ep.Episode.FileName, Duration: ep.Item.Duration,
@@ -102,6 +116,14 @@ func (l *embyLibrary) playTarget(id string) (*embyPlayTarget, bool) {
 		}, true
 	}
 	return nil, false
+}
+
+func (l *embyLibrary) scopedMovieTarget(it *model.MediaItem) (*embyPlayTarget, bool) {
+	target := playTargetForMovieItem(it, l.movieGroupRepresentativeItemID(it.ID))
+	if target.RawPath == "" || !CanUserAccessPath(l.user, target.RawPath) {
+		return nil, false
+	}
+	return target, true
 }
 
 // embyPlaybackInfo 返回直连播放信息。
@@ -115,9 +137,10 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 		embyNotFound(c)
 		return
 	}
-	playback := lib.resolvePlayback(id, target, embyRequestedMediaSourceID(c))
+	request := embyPlaybackRequest(c)
+	playback := lib.resolvePlayback(id, target, request.MediaSourceID)
 	sources := playback.sources(c, id, true)
-	if strings.EqualFold(c.Query("EnableDirectPlay"), "false") {
+	if !request.EnableDirectPlay {
 		// 客户端已判定不能直连、期望转码源：本服务无转码，把直链
 		// 作为 TranscodingUrl 下发，播放器核心按真实容器解码，
 		// 避免它自行拼 main.m3u8 得到 404 后报获取播放地址失败。
@@ -140,26 +163,36 @@ func embyPlaybackInfo(c *gin.Context, lib *embyLibrary, id string) {
 	})
 }
 
-// embyRequestedMediaSourceID 读取客户端请求中指定的 MediaSourceId（query 或 JSON body）。
-func embyRequestedMediaSourceID(c *gin.Context) string {
+type embyPlaybackOptions struct {
+	MediaSourceID    string
+	EnableDirectPlay bool
+}
+
+func embyPlaybackRequest(c *gin.Context) embyPlaybackOptions {
+	out := embyPlaybackOptions{EnableDirectPlay: true}
+	if c.Request.Method == http.MethodPost && strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "json") {
+		body := out
+		if c.ShouldBindJSON(&body) == nil {
+			out = body
+		}
+	}
 	for key, values := range c.Request.URL.Query() {
-		if strings.EqualFold(key, "MediaSourceId") && len(values) > 0 {
-			if v := strings.TrimSpace(values[0]); v != "" {
-				return v
+		if len(values) == 0 {
+			continue
+		}
+		switch {
+		case strings.EqualFold(key, "MediaSourceId"):
+			if value := strings.TrimSpace(values[0]); value != "" {
+				out.MediaSourceID = value
+			}
+		case strings.EqualFold(key, "EnableDirectPlay"):
+			if value, err := strconv.ParseBool(values[0]); err == nil {
+				out.EnableDirectPlay = value
 			}
 		}
 	}
-	if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead &&
-		strings.Contains(strings.ToLower(c.GetHeader("Content-Type")), "json") {
-		var body struct {
-			MediaSourceId string `json:"MediaSourceId"`
-		}
-		_ = c.ShouldBindJSON(&body)
-		if v := strings.TrimSpace(body.MediaSourceId); v != "" {
-			return v
-		}
-	}
-	return ""
+	out.MediaSourceID = strings.TrimSpace(out.MediaSourceID)
+	return out
 }
 
 func (p embyPlayback) sources(c *gin.Context, id string, discoverSubs bool) []embyMediaSource {
@@ -223,14 +256,7 @@ func buildEmbyMediaSourceWithBatch(c *gin.Context, id string, target *embyPlayTa
 	// 必须是 Http：客户端看到 File 会当成"服务器本地文件"，
 	// 转而调用原生 LocalItemRepository 解析本地路径，必然失败（Playback Error）
 	streams := []embyMediaStream{{Type: streamType, Index: 0, IsDefault: true}}
-	var subtitleIndex *int
-	if isAudio && target.Item.Lyrics != "" {
-		// 歌词以"外挂字幕轨"的形式提供给客户端（Emby Theater 的歌词面板
-		// 只遍历 Subtitle 流，并请求 Subtitles/{index}/Stream.js）
-		lyricsIndex := len(streams)
-		streams = append(streams, embyLyricsMediaStream(lyricsIndex))
-		subtitleIndex = &lyricsIndex
-	}
+
 	source := embyMediaSource{
 		Protocol: "Http",
 		Id:       id,
@@ -255,27 +281,43 @@ func buildEmbyMediaSourceWithBatch(c *gin.Context, id string, target *embyPlayTa
 		RequiredHttpHeaders:        map[string]string{},
 		DirectStreamUrl:            directURL,
 		AddApiKeyToDirectStreamUrl: false,
-		DefaultSubtitleStreamIndex: subtitleIndex,
 	}
 	// 统一应用持久化的 media_info：电影用条目级，剧集用逐集信息（无则回落条目级）
 	applyEmbyMediaInfo(&source, target.MediaInfo, target.Duration)
-	if !isAudio {
-		if info, ok := parseEmbyMediaInfo(target.MediaInfo); !ok || len(info.Streams) == 0 {
+	info, ok := parseEmbyMediaInfo(target.MediaInfo)
+	hasStreams := ok && len(info.Streams) > 0
+	if !hasStreams {
+		if !isAudio {
 			// 无探测信息（分享挂载条目为主）：推断轨道编码，避免客户端
 			// 因 Codec 未知拒绝直连（见 synthesizeEmbyStreams）。
 			source.MediaStreams = synthesizeEmbyStreams(target.Name, target.Container)
+		} else {
+			switch target.Container {
+			case "mp3", "aac", "flac", "opus", "alac":
+				source.MediaStreams[0].Codec = target.Container
+			}
 		}
 	}
 	// 默认音轨 = 文件 default 轨（无标记时第一条），显式下发
 	// DefaultAudioStreamIndex，避免客户端按语言偏好强行选 chi 等配音轨。
-	if source.Bitrate == 0 {
+	if source.Bitrate == 0 && (hasStreams || source.Size > 0) {
 		for _, st := range source.MediaStreams {
 			source.Bitrate += st.BitRate
 		}
 	}
+	embyFillSourceMetrics(&source, isAudio)
 	applyDefaultAudioStream(&source)
 	if isAudio {
-		// 歌曲保持原有歌词轨行为（上面已设置 DefaultSubtitleStreamIndex）
+		if target.Item.Lyrics != "" {
+			index := 0
+			for _, st := range source.MediaStreams {
+				if st.Index >= index {
+					index = st.Index + 1
+				}
+			}
+			source.MediaStreams = append(source.MediaStreams, embyLyricsMediaStream(index))
+			source.DefaultSubtitleStreamIndex = &index
+		}
 	} else {
 		// 外挂字幕必须在 applyEmbyMediaInfo 之后追加（apply 会整体替换 MediaStreams）
 		var resolution subtitleStateResolution
@@ -297,6 +339,34 @@ func buildEmbyMediaSourceWithBatch(c *gin.Context, id string, target *embyPlayTa
 	return source
 }
 
+// Estimates are response-only. Never infer a file size or duration without
+// a known byte count. Prefer measured rates, then the stream defaults.
+func embyFillSourceMetrics(s *embyMediaSource, audio bool) {
+	s.Size = max(s.Size, 0)
+	if s.Size == 0 {
+		return
+	}
+	bits := float64(s.Size) * 8
+	if s.Bitrate <= 0 && s.RunTimeTicks > 0 {
+		rate := bits * 1e7 / float64(s.RunTimeTicks)
+		if rate < float64(math.MaxInt) {
+			s.Bitrate = max(1, int(math.Round(rate)))
+		}
+	}
+	if s.Bitrate <= 0 {
+		s.Bitrate = 8_000_000
+		if audio {
+			s.Bitrate = 192_000
+		}
+	}
+	if s.RunTimeTicks <= 0 {
+		ticks := bits * 1e7 / float64(s.Bitrate)
+		if ticks < float64(math.MaxInt64) {
+			s.RunTimeTicks = max(1, int64(math.Round(ticks)))
+		}
+	}
+}
+
 // embyStream 直接 302 到网盘 CDN 直链，省一跳签名 /d/ 中转；
 // 解析失败时回落到签名直链。必须透传请求头：115 直链与 UA 绑定。
 func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
@@ -305,7 +375,7 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	// 多版本条目：客户端可能用条目 ID 请求并在 query 里带 MediaSourceId，
 	// 优先按 MediaSourceId 解析到选中的版本。
 	if ok && target != nil && target.Episode == nil {
-		if requested := embyRequestedMediaSourceID(c); requested != "" {
+		if requested := embyPlaybackRequest(c).MediaSourceID; requested != "" {
 			if t, ok2 := lib.playTarget(requested); ok2 && t.Episode == nil && t.ItemID == target.ItemID {
 				target, ok = t, true
 			}
@@ -315,6 +385,8 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		embyNotFound(c)
 		return
 	}
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("Cache-Control", "no-store")
 	playPath := target.RawPath
 	var landedObj model.Obj
 	// 115 Share 挂载只支持列表，直链会 50029；取流前先 lazy receive 到 115 Open 网盘，
@@ -326,7 +398,7 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 			landedObj = obj
 			if err != nil {
 				// 转存/落盘失败直接返回明确错误，不回落到分享直链（必 50029）。
-				c.JSON(http.StatusBadGateway, gin.H{"Error": err.Error()})
+				embyError(c, http.StatusBadGateway, "PlaybackUnavailable", "Playback unavailable")
 				return
 			}
 			playPath = receivedPath
@@ -338,12 +410,10 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 		if ops, err := media115OpsStorage(); err == nil {
 			if link, err := ops.Link(c.Request.Context(), landedObj, model.LinkArgs{
 				IP:       c.ClientIP(),
-				Header:   c.Request.Header,
+				Header:   embyStorageHeaders(c),
 				Redirect: true,
 			}); err == nil && link.URL != "" {
 				defer link.Close()
-				c.Header("Referrer-Policy", "no-referrer")
-				c.Header("Cache-Control", "max-age=0, no-cache, no-store, must-revalidate")
 				c.Redirect(http.StatusFound, link.URL)
 				return
 			}
@@ -352,12 +422,10 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 	if storage, err := fs.GetStorage(playPath, &fs.GetStoragesArgs{}); err == nil && !common.ShouldProxy(storage, stdpath.Base(playPath)) {
 		if link, _, err := fs.Link(c.Request.Context(), playPath, model.LinkArgs{
 			IP:       c.ClientIP(),
-			Header:   c.Request.Header,
+			Header:   embyStorageHeaders(c),
 			Redirect: true,
 		}); err == nil && link.URL != "" {
 			defer link.Close()
-			c.Header("Referrer-Policy", "no-referrer")
-			c.Header("Cache-Control", "max-age=0, no-cache, no-store, must-revalidate")
 			c.Redirect(http.StatusFound, link.URL)
 			return
 		}
@@ -370,7 +438,7 @@ func embyStream(c *gin.Context, user *model.User, id string, isAudio bool) {
 var lrcLineRe = regexp.MustCompile(`\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)`)
 
 func parseLrc(content string) []gin.H {
-	var out []gin.H
+	out := make([]gin.H, 0)
 	for _, line := range strings.Split(content, "\n") {
 		m := lrcLineRe.FindStringSubmatch(strings.TrimSpace(line))
 		if len(m) == 0 {
@@ -467,7 +535,11 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 		libUser = &model.User{BasePath: "/"}
 	}
 	lib := loadEmbyLibrary(libUser)
-	if item, ok := lib.songByID(lib.origID(id)); ok {
+	if user == nil && lib.origID(id) == id {
+		embyNotFound(c)
+		return
+	}
+	if item, ok := lib.songByID(lib.origID(id)); user != nil && ok {
 		// 歌词原有行为保持不变（歌曲条目走原逻辑）
 		if item.Lyrics == "" {
 			c.JSON(200, gin.H{"TrackEvents": []any{}})
@@ -478,7 +550,7 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 		return
 	}
 	target, ok := lib.playTarget(id)
-	if !ok {
+	if !ok || target.Item.MediaType != model.MediaTypeVideo {
 		embyNotFound(c)
 		return
 	}
@@ -512,7 +584,7 @@ func embySubtitleStream(c *gin.Context, user *model.User, id string) {
 	}
 	subPath := stdpath.Join(stdpath.Dir(target.RawPath), sub.FileName)
 	// 再校验一次路径权限，避免越权访问（匿名取字幕除外，见 dispatch 注释）
-	if user != nil && !CanUserAccessPath(user, subPath) {
+	if !CanUserAccessPath(libUser, subPath) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}

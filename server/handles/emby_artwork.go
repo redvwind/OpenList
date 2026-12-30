@@ -24,10 +24,12 @@ var dataURIPrefix = "data:image/"
 func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	var user *model.User
 	checkTag := false
-	if u, ok := embyAuth(c); ok {
-		user = u
-	} else if c.IsAborted() {
+	u, ok := embyAuthOptional(c)
+	if !ok {
 		return
+	}
+	if u != nil {
+		user = u
 	} else if allowAnon {
 		// 部分客户端既不带 token 也不带 tag，默认兼容。严格模式同时保留访客权限过滤。
 		requireTag := setting.GetBool(conf.MediaEmbyRequireImageTag)
@@ -48,7 +50,12 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	}
 	embyImageCacheEnsureFresh()
 	orig, candidates := embyImageResolveCandidates(id)
+	c.Header("Referrer-Policy", "no-referrer")
 	if orig == embyLibMusic {
+		if u != nil && !loadEmbyLibrary(u).isMusicLibraryVisible() {
+			embyNotFound(c)
+			return
+		}
 		// 媒体库卡片封面：专用图标（Views 已下发对应 ImageTags）
 		if checkTag && c.Query("tag") != "" && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
 			embyUnauthorized(c)
@@ -59,6 +66,14 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	}
 	if isEmbyVideoLibraryID(orig) || strings.HasPrefix(orig, "lib-custom-") {
 		def, ok := embyImageLibraryDefByID(orig)
+		if u != nil {
+			lib := loadEmbyLibrary(u)
+			if !lib.isVideoLibraryVisible(orig) {
+				embyNotFound(c)
+				return
+			}
+			def, ok = lib.videoLibraryByID(orig)
+		}
 		if !ok {
 			c.Status(404)
 			return

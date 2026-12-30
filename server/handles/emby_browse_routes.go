@@ -52,7 +52,7 @@ func embyUserScoped(c *gin.Context, user *model.User, segs, lower []string, meth
 			embyChildren(c, lib, segs[3])
 		case len(lower) == 5 && lower[4] == "playbackinfo":
 			embyPlaybackInfo(c, lib, segs[3])
-		case len(lower) == 5 && lower[4] == "userdata":
+		case len(lower) == 5 && lower[4] == "userdata" && method == "POST":
 			embyUpdateUserData(c, user, segs[3])
 		case len(lower) == 4:
 			embyItemList(c, lib, segs[3])
@@ -88,12 +88,24 @@ func embyUserScoped(c *gin.Context, user *model.User, segs, lower []string, meth
 		}
 		switch kind {
 		case "playeditems":
+			if method != "POST" && method != "DELETE" {
+				embyNotFound(c)
+				return
+			}
 			played := method == "POST" && action != "delete"
 			embySetPlayed(c, user, id, played)
 		case "favoriteitems":
+			if method != "POST" && method != "DELETE" {
+				embyNotFound(c)
+				return
+			}
 			fav := method == "POST" && action != "delete"
 			embySetFavorite(c, user, id, fav)
 		case "playingitems":
+			if method != "POST" && method != "DELETE" {
+				embyNotFound(c)
+				return
+			}
 			if len(lower) == 5 && lower[4] == "progress" {
 				embySaveProgress(c, user, id, false)
 				return
@@ -109,8 +121,12 @@ func embyUserScoped(c *gin.Context, user *model.User, segs, lower []string, meth
 func embyItemsScoped(c *gin.Context, user *model.User, segs, lower []string, method string) {
 	lib := loadEmbyLibrary(user)
 	switch {
-	case len(lower) == 2 && lower[1] == "counts":
-		embyItemCounts(c, user)
+	case len(lower) == 1 && (method == "GET" || method == "POST"):
+		embyItemList(c, lib, c.Query("ParentId"))
+	case len(lower) == 2 && lower[1] == "latest" && method == "GET":
+		embyLatest(c, lib)
+	case len(lower) == 2 && lower[1] == "resume" && method == "GET":
+		embyResume(c, lib)
 	case len(lower) == 2 && method == "GET":
 		embyGetItem(c, lib, segs[1])
 	case len(lower) == 3 && lower[2] == "children":
@@ -118,14 +134,16 @@ func embyItemsScoped(c *gin.Context, user *model.User, segs, lower []string, met
 	case len(lower) == 3 && lower[2] == "playbackinfo":
 		embyPlaybackInfo(c, lib, segs[1])
 	case len(lower) == 3 && lower[2] == "refresh" && method == "POST":
+		if !user.IsAdmin() {
+			embyError(c, 403, "Forbidden", "Forbidden")
+			return
+		}
 		embyRefreshItem(c, lib.origID(segs[1]))
 	// 歌词：/Items/{id}/{mediaSourceId}/Subtitles/{index}/Stream.js
 	case len(lower) >= 4 && lower[3] == "subtitles":
 		embySubtitleStream(c, user, segs[1])
 	case len(lower) >= 3 && lower[2] == "subtitles":
 		embySubtitleStream(c, user, segs[1])
-	case len(lower) >= 3 && lower[2] == "images":
-		embyImage(c, segs[1], segs, true)
 	case len(lower) == 3 && embyAuxItem(c, lower[2]):
 	default:
 		embyNotFound(c)
@@ -142,7 +160,7 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 	// 只看 item.MediaSources 是否非空来决定是否显示播放按钮，
 	// 不带的话详情页没有播放入口（PlaybackInfo 本身是正常的）。
 	if target, ok := lib.playTarget(id); ok {
-		playback := lib.resolvePlayback(id, target, embyRequestedMediaSourceID(c))
+		playback := lib.resolvePlayback(id, target, embyPlaybackRequest(c).MediaSourceID)
 		// 详情与 PlaybackInfo 必须一致：部分客户端（如网易爆米花/Filmly）
 		// 在详情阶段就按 MediaSources/MediaStreams 判定字幕与直连，
 		// 不等 PlaybackInfo。外挂字幕发现走仓库+目录缓存（30 分钟），
@@ -155,27 +173,6 @@ func embyGetItem(c *gin.Context, lib *embyLibrary, id string) {
 		if len(sources) > 0 {
 			// 顶层 MediaStreams = 默认（首个）媒体源的轨道，与官方 Emby 一致
 			item.MediaStreams = append([]embyMediaStream(nil), sources[0].MediaStreams...)
-		}
-	}
-	// 有歌词的歌曲在详情里也带上媒体源：客户端歌词面板读取
-	// item.MediaSources[0].DefaultSubtitleStreamIndex 来定位歌词轨
-	if item.Type == "Audio" {
-		if song, ok := lib.songByID(lib.origID(id)); ok && song.Lyrics != "" {
-			idx := 1
-			audioIdx := 0
-			item.MediaSources = []embyMediaSource{{
-				Protocol: "Http", Id: item.Id, ItemId: item.Id, Type: "Default",
-				SupportsDirectPlay: true, SupportsDirectStream: true,
-				MediaStreams: []embyMediaStream{
-					{Type: "Audio", Index: 0, IsDefault: true},
-					embyLyricsMediaStream(idx),
-				},
-				MediaAttachments: []any{}, Formats: []string{},
-				RequiredHttpHeaders:        map[string]string{},
-				DefaultAudioStreamIndex:    &audioIdx,
-				DefaultSubtitleStreamIndex: &idx,
-			}}
-			item.MediaStreams = append([]embyMediaStream(nil), item.MediaSources[0].MediaStreams...)
 		}
 	}
 	c.JSON(200, item)
@@ -305,7 +302,11 @@ func embyChildren(c *gin.Context, lib *embyLibrary, parentID string) {
 
 func embyLatest(c *gin.Context, lib *embyLibrary) {
 	// 客户端按媒体库分别请求"最近添加"：带 ParentId 时只返回该库内容，避免电影/电视剧/音乐互相串
-	if pid := lib.origID(c.Query("ParentId")); lib.isVideoLibraryID(pid) || pid == embyLibMusic {
+	if pid := lib.origID(c.Query("ParentId")); pid != "" && pid != "root" {
+		if !lib.isVideoLibraryVisible(pid) && (pid != embyLibMusic || !lib.isMusicLibraryVisible()) {
+			c.JSON(200, []*embyItem{})
+			return
+		}
 		items := filterEmbyItems(lib.childrenOf(pid), c)
 		sort.SliceStable(items, func(i, j int) bool { return items[i].DateCreated > items[j].DateCreated })
 		_, limit := embyPaging(c)
@@ -376,7 +377,7 @@ func embyResume(c *gin.Context, lib *embyLibrary) {
 	if items == nil {
 		items = []*embyItem{}
 	}
-	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
+	c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items)})
 }
 
 func embyItemCounts(c *gin.Context, user *model.User) {
@@ -429,7 +430,7 @@ func embyShows(c *gin.Context, user *model.User, segs, lower []string, method st
 		for _, season := range lib.seasonList(s) {
 			items = append(items, lib.seasonItem(s, season))
 		}
-		c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
+		c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items)})
 	case "episodes":
 		season := embyIntQuery(c, "Season")
 		// 客户端也会传 SeasonId（GUID）按季过滤
@@ -451,7 +452,7 @@ func embyShows(c *gin.Context, user *model.User, segs, lower []string, method st
 				embyPrefetchDefaultLinkDelayed(c, target, embyPrefetchPriorityHigh, 2*time.Second)
 			}
 		}
-		c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0})
+		c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items)})
 	default:
 		embyNotFound(c)
 	}
@@ -542,7 +543,7 @@ func embyNextUp(c *gin.Context, lib *embyLibrary) {
 			embyPrefetchDefaultLinkDelayed(c, target, embyPrefetchPriorityHigh, 2*time.Second)
 		}
 	}
-	c.JSON(200, gin.H{"Items": items, "TotalRecordCount": len(items)})
+	c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items)})
 }
 
 // ==================== 音乐 / 搜索 ====================
@@ -591,7 +592,7 @@ func embySearchHints(c *gin.Context, user *model.User) {
 	term := strings.ToLower(strings.TrimSpace(c.Query("SearchTerm")))
 	items := lib.allItems()
 	items = filterEmbyItems(items, c)
-	var hints []gin.H
+	hints := []gin.H{}
 	for _, it := range items {
 		if term != "" && !strings.Contains(strings.ToLower(it.Name), term) {
 			continue
