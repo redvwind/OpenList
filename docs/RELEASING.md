@@ -41,6 +41,21 @@ tar -xzf openlist-linux-musl-amd64.tar.gz
 
 ## 维护者发布流程
 
+### 自动发布（默认）
+
+PR 合并到 `main` 后，[Auto release](../.github/workflows/auto-release.yml) 自动发布 patch 版本：
+
+1. 含代码变更才发布；纯文档（`*.md`、`docs/`）、工作流、许可文件变更跳过，避免发版循环。提交信息含 `[skip release]` 也跳过。手动触发该工作流并勾选 force 可强制发布。
+2. 先跑与 PR 检查相同的单元测试，失败不发版。
+3. 自动升 patch 版本（如 v4.3.3 → v4.3.4），同步 README/docs/compose 中的版本引用，生成 CHANGELOG 条目（自上一标签以来的提交），提交到 main 并打标签。
+4. 创建 Release 草稿，构建各平台二进制与 GHCR 镜像（版本标签 + `latest`），附件上传齐全后转为正式发布。任一步失败则保持草稿，不会发布半成品。
+5. major/minor 升级、或自动流程失败需补发时，用下方手动流程；也可手动触发 Release builds / Docker 工作流并填入已有标签重跑构建。
+
+注意：自动发布只升 patch。需要改版本号节奏时，先手动打目标标签发布一次，之后自动流程从该标签继续递增。
+
+### 手动发布（兜底）
+
+
 1. 确认目标提交已通过 PR 检查，仓库已启用 Actions。默认只使用内置 `GITHUB_TOKEN`。发布说明应列出分支变化、上游基点（当前为 `OpenListTeam/OpenList@4df9d8d`）、升级注意事项和[剩余风险](SECURITY-REVIEW.md)。同步上游升级补丁前，复核 [migrationVersion](../internal/bootstrap/patch.go) 和对应测试。分支版本高于上游 `v4.2.10` 迁移基线，升级补丁按序执行；migrationVersion 仅为可能的 v0.x 构建兜底。
 2. 在审核过的提交上创建并只推送本次标签，例如 `git tag v4.3.3` 和 `git push origin v4.3.3`。避免推送历史标签。两个发布工作流均匹配 `v数字.数字.数字`。
 3. 等待 [Release builds](../.github/workflows/release.yml) 暂存各平台压缩包，并等 [Docker 工作流](../.github/workflows/release_docker.yml) 推送版本标签和 `latest`。镜像在此时即更新，重跑旧标签也会覆盖 `latest`。检查 GHCR 包与仓库的关联及匿名拉取。

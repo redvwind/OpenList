@@ -1,0 +1,156 @@
+name: Auto release
+
+# PR 合并到 main 后自动发布 patch 版本：
+# 含代码变更才发（纯文档/工作流变更跳过），先跑单元测试，
+# 再升版本号、写 CHANGELOG、打 tag、建 Release、构建二进制与 GHCR 镜像，
+# 附件齐全后才把 Release 从草稿转为正式发布。
+# 提交信息含 [skip release] 可跳过本次自动发布。
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/**'
+      - 'LICENSE*'
+      - 'NOTICE/**'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '即使只有文档变更也发布'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+  actions: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'redvwind/OpenList' && (github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip release]'))
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      previous: ${{ steps.version.outputs.previous }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Decide version
+        id: version
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          previous=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -1)
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          if [ -n "$(git tag --points-at HEAD)" ]; then
+            echo "HEAD 已有标签，跳过"; echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          changed=$(git diff --name-only "$previous"..HEAD -- \
+            ':(exclude)*.md' ':(exclude)docs/**' ':(exclude).github/**' \
+            ':(exclude)LICENSE*' ':(exclude)NOTICE/**' | head -1)
+          if [ -z "$changed" ] && [ "$FORCE" != "true" ]; then
+            echo "自 $previous 以来只有文档变更，跳过"; echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          IFS=. read -r major minor patch <<< "${previous#v}"
+          tag="v$major.$minor.$((patch + 1))"
+          if git rev-parse "$tag" >/dev/null 2>&1; then
+            echo "标签 $tag 已存在，跳过"; echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release=true" >> "$GITHUB_OUTPUT"
+          echo "将发布 $previous -> $tag"
+
+      - name: Setup Go
+        if: steps.version.outputs.release == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.4'
+
+      - name: Unit tests (basic verification)
+        if: steps.version.outputs.release == 'true'
+        run: go test ./internal/bootstrap ./internal/db/... ./internal/transcode/... ./internal/media/... ./internal/fs/... ./internal/guardedhttp ./server/handles/... ./server/common/... ./pkg/torrent/...
+
+      - name: Bump version, changelog, tag and draft release
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          set -euo pipefail
+          notes=$(git log "$PREVIOUS"..HEAD --no-merges --pretty='- %s (%h)')
+          [ -n "$notes" ] || notes="- 自动发布 $TAG"
+          # 版本引用同步（README / docs / compose 中的旧版本号）
+          grep -rl "$PREVIOUS" README.md docs docker-compose.yml 2>/dev/null \
+            | xargs -r sed -i "s/$PREVIOUS/$TAG/g"
+          # CHANGELOG 顶部插入新版本条目
+          python3 - "$TAG" "$notes" <<'PY'
+          import pathlib, sys
+          tag, notes = sys.argv[1], sys.argv[2]
+          p = pathlib.Path('CHANGELOG.md')
+          text = p.read_text()
+          entry = f"## [{tag}](https://github.com/redvwind/OpenList/releases/tag/{tag})（自动发布）\n\n{notes}\n\n"
+          marker = '## '
+          idx = text.find(marker)
+          p.write_text(text[:idx] + entry + text[idx:] if idx >= 0 else text + '\n' + entry)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m "release: $TAG [skip release]"
+          git tag -a "$TAG" -m "$TAG"
+          git push origin HEAD:main "refs/tags/$TAG"
+          printf '%s\n\n自 %s 以来的变更：\n\n%s\n\nDocker：`docker pull ghcr.io/redvwind/openlist:%s`\n' \
+            "$TAG" "$PREVIOUS" "$notes" "$TAG" > /tmp/release-notes.md
+          gh release create "$TAG" --draft --title "$TAG" --notes-file /tmp/release-notes.md
+
+  binaries:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
+  docker:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    uses: ./.github/workflows/release_docker.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
+  publish:
+    needs: [prepare, binaries, docker]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Download staged binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-*
+          path: assets
+
+      - name: Upload assets and publish
+        run: |
+          set -euo pipefail
+          for target in default android freebsd linux_musl linux_musl_arm; do
+            test -d "assets/release-$target"
+          done
+          gh release upload "$TAG" assets/release-*/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          echo "已发布 $TAG（含二进制附件与 GHCR 镜像）"
