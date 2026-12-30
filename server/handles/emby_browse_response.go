@@ -375,7 +375,12 @@ func (l *embyLibrary) viewItems() []*embyItem {
 
 	var out []*embyItem
 	if MediaTypeEnabled(model.MediaTypeVideo) {
-		for _, def := range embyVideoLibraries {
+		defs := append([]embyVideoLibraryDef(nil), l.resolvedVideoLibraryDefs()...)
+		sortVideoLibraryDefs(defs)
+		for _, def := range defs {
+			if !l.isVideoLibraryVisible(def.ID) {
+				continue
+			}
 			count := movieCounts[def.ID] + seriesCounts[def.ID]
 			view := &embyItem{
 				Name: def.Name, SortName: def.Name, ServerId: embyServerID(),
@@ -385,7 +390,9 @@ func (l *embyLibrary) viewItems() []*embyItem {
 				Subviews:  def.Subviews,
 				ImageTags: map[string]string{}, UserData: &embyUserData{},
 			}
-			view.ImageTags["Primary"] = libraryCoverTag(def.ID)
+			if tag := videoLibraryCoverTag(def); tag != "" {
+				view.ImageTags["Primary"] = tag
+			}
 			out = append(out, view)
 		}
 	}
@@ -456,7 +463,7 @@ func embySectionItems(user *model.User, sectionID string) gin.H {
 		items := lib.viewItems()
 		return gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}
 	}
-	if isEmbyVideoLibraryID(sectionID) {
+	if lib.isVideoLibraryID(lib.origID(sectionID)) {
 		items := lib.childrenOf(sectionID)
 		return gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}
 	}
@@ -501,7 +508,7 @@ func (l *embyLibrary) buildChildrenOf(parentID string) []*embyItem {
 	switch {
 	case parentID == "" || parentID == "root":
 		return l.viewItems()
-	case isEmbyVideoLibraryID(parentID):
+	case l.isVideoLibraryID(parentID):
 		var out []*embyItem
 		for _, g := range l.movieGroups() {
 			if g.Representative == nil || l.libraryOf(g.Representative) != parentID {

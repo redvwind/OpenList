@@ -36,6 +36,10 @@ type MediaScanPath struct {
 	MergeDepth   int        `gorm:"default:0"            json:"merge_depth"`
 	TypeTag      string     `json:"type_tag"`                                  // 类型标签：电影、电视剧等
 	ContentTags  string     `json:"content_tags"`                              // 内容标签：喜剧、惊悚等（逗号分隔）
+	LibraryName  string     `json:"library_name"`                              // 显式媒体库名；空 = 按路径关键字归入默认库
+	LibraryType  string     `json:"library_type"`                              // movies/tvshows/mixed；空 = 推断
+	LibrarySort  int        `json:"library_sort"`                              // 库排序；0 = 默认
+	LibraryCover string     `json:"library_cover"`                             // 内嵌封面键或 http(s) URL；空 = 按类型默认
 	EnableScrape bool       `gorm:"default:true"         json:"enable_scrape"` // 是否启用刮削
 	LastScanAt   *time.Time `json:"last_scan_at"`                              // 最后扫描时间
 }

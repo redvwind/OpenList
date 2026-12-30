@@ -48,13 +48,30 @@ func embyImage(c *gin.Context, id string, segs []string, allowAnon bool) {
 	}
 	embyImageCacheEnsureFresh()
 	orig, candidates := embyImageResolveCandidates(id)
-	if isEmbyVideoLibraryID(orig) || orig == embyLibMusic {
+	if orig == embyLibMusic {
 		// 媒体库卡片封面：专用图标（Views 已下发对应 ImageTags）
 		if checkTag && c.Query("tag") != "" && subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(libraryCoverTag(orig))) != 1 {
 			embyUnauthorized(c)
 			return
 		}
 		serveLibraryCover(c, orig)
+		return
+	}
+	if isEmbyVideoLibraryID(orig) || strings.HasPrefix(orig, "lib-custom-") {
+		def, ok := embyImageLibraryDefByID(orig)
+		if !ok {
+			c.Status(404)
+			return
+		}
+		wantTag := videoLibraryCoverTag(def)
+		if checkTag && c.Query("tag") != "" &&
+			(wantTag == "" || subtle.ConstantTimeCompare([]byte(c.Query("tag")), []byte(wantTag)) != 1) {
+			embyUnauthorized(c)
+			return
+		}
+		if !serveVideoLibraryCover(c, def) {
+			c.Status(404)
+		}
 		return
 	}
 	// 候选逐个做权限判断，取第一个可访问条目（与旧全库加载的

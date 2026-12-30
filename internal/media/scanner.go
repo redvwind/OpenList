@@ -218,6 +218,7 @@ var tvTypeTags = map[string]bool{
 	"日剧": true, "韩剧": true, "国产剧": true, "港剧": true, "台剧": true,
 	"动漫": true, "番剧": true, "动画": true, "anime": true, "tvs": true,
 	"纪录片": true, "documentary": true, "综艺": true, "variety": true,
+	"漫剧": true, "短剧": true, "manju": true,
 	"tv": true, "tvshow": true, "tvshows": true, "series": true,
 }
 

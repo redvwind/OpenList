@@ -187,6 +187,7 @@ func TestEmbyImageAuthUserAccess(t *testing.T) {
 }
 
 func resetEmbyImageCache() {
+	resetEmbyImageLibraryDefsCache()
 	embyImageCache.mu.Lock()
 	defer embyImageCache.mu.Unlock()
 	embyImageCache.generation++

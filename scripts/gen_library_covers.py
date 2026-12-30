@@ -12,6 +12,7 @@ COVERS = {
     'anime': ('动漫', 'ANIME', '#331747', '#180a28', '#ffaadc'),
     'variety': ('综艺', 'VARIETY', '#47230f', '#241008', '#ffbd53'),
     'music': ('音乐', 'MUSIC', '#1d1d39', '#0e0e1e', '#aaa0ff'),
+    'manju': ('漫剧', 'MANJU', '#33162b', '#180a14', '#ffd166'),
 }
 SIZE = (1280, 720)
 
@@ -59,6 +60,14 @@ def icon(draw, kind, color):
         line((565, 507, 715, 507))
         star(480, 180, 31, color)
         star(810, 160, 24, 'white')
+    elif kind == 'manju':
+        draw.rounded_rectangle((465, 195, 815, 485), 18, outline='white', width=16)
+        line((640, 195, 640, 485), width=12)
+        star(715, 295, 48, color)
+        draw.line((520, 270, 585, 270), fill='white', width=12)
+        draw.line((520, 320, 585, 320), fill='white', width=12)
+        draw.line((520, 370, 585, 370), fill='white', width=12)
+        draw.line((520, 420, 585, 420), fill='white', width=12)
     else:
         line([(600, 410), (600, 150), (720, 184), (720, 444)])
         for x, y in ((560, 415), (680, 450)):
