@@ -1,5 +1,12 @@
 # 更新记录
 
+## [v4.3.4](https://github.com/redvwind/OpenList/releases/tag/v4.3.4)（自动发布）
+
+- ci: auto-release patch version on merge to main (05b88e30)
+- fix(emby): broaden multi-client compatibility without weakening auth (81691d7a)
+- feat(media): define flexible Emby libraries on scan paths (c46008ba)
+- docs(readme): add LINUX DO friend link (c1e25821)
+
 ## v4.3.3
 
 - #62 合并预取与 lazy receive 重复逻辑；修复预取失败冷却失效（失败预取可被连发详情立即重试挤占 115 限速）和目录 ID 缓存持久化清空全部缓存（刚暖好的目录/直链缓存被打冷），进一步稳定 115 Share 首播。

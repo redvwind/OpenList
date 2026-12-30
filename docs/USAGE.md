@@ -2,7 +2,7 @@
 
 当前稳定版为 [v4.3.0](https://github.com/redvwind/OpenList/releases/tag/v4.3.0)。115 分享转存如需秒传回退，须在 `/115` 挂载 115 Open，在 `/115-ops` 挂载同一账号的 115 Cloud Cookie。
 
-**本文对应 v4.3.3**。可单挂 115 Cloud Cookie 到 `/115`，设置 `media_115_ops_mount=/115`。下文按此版本说明。使用 Filmly 时可在详情和剧集页检查播放源与字幕轨。
+**本文对应 v4.3.4**。可单挂 115 Cloud Cookie 到 `/115`，设置 `media_115_ops_mount=/115`。下文按此版本说明。使用 Filmly 时可在详情和剧集页检查播放源与字幕轨。
 
 先完成[手动部署](DEPLOY-MANUAL.md)或[AI 辅助部署](DEPLOY-AI.md)，再选一部获准使用、知道年份、有匹配字幕的电影，手动跑通一遍。
 

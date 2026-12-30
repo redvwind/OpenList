@@ -8,7 +8,7 @@
 
 ## 部署与升级
 
-[v4.3.3](https://github.com/redvwind/OpenList/releases/tag/v4.3.3) 已发布，本指南描述该版。旧版 v4.3.0 的 115 秒传回退需要在 `/115` 挂载 115 Open，原生转存使用同账号的 Cookie 挂载 `/115-ops`。镜像和二进制包见[安装与发布指南](RELEASING.md)。
+[v4.3.4](https://github.com/redvwind/OpenList/releases/tag/v4.3.4) 已发布，本指南描述该版。旧版 v4.3.0 的 115 秒传回退需要在 `/115` 挂载 115 Open，原生转存使用同账号的 Cookie 挂载 `/115-ops`。镜像和二进制包见[安装与发布指南](RELEASING.md)。
 
 ### 快速检查干净安装
 
