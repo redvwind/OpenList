@@ -23,6 +23,9 @@ else
   if [ "$GITHUB_REF_TYPE" = tag ]; then
     version="$GITHUB_REF_NAME"
   fi
+  if [ -n "$OPENLIST_VERSION" ]; then
+    version="$OPENLIST_VERSION"
+  fi
   if [ "$1" = release ]; then
     release_json=$(curl -fsSL --retry 3 --max-time 30 "${githubAuthArgs[@]}" "https://api.github.com/repos/$frontendRepo/releases/latest")
     webVersion=$(jq -er '.tag_name' <<< "$release_json")
