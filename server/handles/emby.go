@@ -826,10 +826,10 @@ func embyNumericID(s string) string {
 }
 
 func embyImageTag(item *model.MediaItem) string {
-	if item.Cover == "" {
+	if strings.TrimSpace(item.Cover) == "" {
 		return ""
 	}
-	return embyHash(item.Cover + item.UpdatedAt.String())
+	return embyHash(item.Cover + item.UpdatedAt.UTC().String())
 }
 
 // embyBackdropTag 返回背景图 tag：优先 Backdrop，未刮削到背景图时回退封面，
@@ -842,7 +842,7 @@ func embyBackdropTag(item *model.MediaItem) string {
 	if src == "" {
 		return ""
 	}
-	return embyHash(src + item.UpdatedAt.String())
+	return embyHash(src + item.UpdatedAt.UTC().String())
 }
 
 // setEmbyItemImageTags 统一设置条目图片 tag：有封面时设置 Primary，有背景图

@@ -21,6 +21,14 @@ func GetAllMetas() ([]model.Meta, error) {
 	return metas, nil
 }
 
+// HasPathMetas lets bulk media reads skip individual metadata lookups when
+// there are no configured path rules.
+func HasPathMetas() (bool, error) {
+	var ids []uint
+	err := db.Model(&model.Meta{}).Limit(1).Pluck("id", &ids).Error
+	return len(ids) != 0, err
+}
+
 func GetMetaById(id uint) (*model.Meta, error) {
 	var u model.Meta
 	if err := db.First(&u, id).Error; err != nil {

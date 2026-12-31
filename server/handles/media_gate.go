@@ -64,15 +64,8 @@ func mediaUser(c *gin.Context) *model.User {
 // user 为 nil 一律拒绝（fail-closed）：所有调用点都应经过 Auth / embyAuth 拿到用户，
 // 缺失用户说明鉴权链路出了问题，不能默认放行；被禁用的访客同样拒绝。
 func CanUserAccessPath(user *model.User, reqPath string) bool {
-	if user == nil || (user.IsGuest() && user.Disabled) {
-		return false
-	}
 	reqPath = utils.FixAndCleanPath(reqPath)
-	base := utils.FixAndCleanPath(user.BasePath)
-	if base == "" {
-		base = "/"
-	}
-	if base != "/" && !utils.IsSubPath(base, reqPath) && !utils.PathEqual(base, reqPath) {
+	if !mediaPathWithinUserBase(user, reqPath) {
 		return false
 	}
 	meta, err := op.GetNearestMeta(reqPath)
@@ -81,6 +74,14 @@ func CanUserAccessPath(user *model.User, reqPath string) bool {
 	}
 	// media 播放链路无法携带目录密码，因此受密码保护的目录视为不可访问
 	return common.CanAccess(user, meta, reqPath, "")
+}
+
+func mediaPathWithinUserBase(user *model.User, cleanPath string) bool {
+	if user == nil || (user.IsGuest() && user.Disabled) {
+		return false
+	}
+	base := utils.FixAndCleanPath(user.BasePath)
+	return base == "" || base == "/" || utils.IsSubPath(base, cleanPath) || utils.PathEqual(base, cleanPath)
 }
 
 // userPathPrefix 返回用于 SQL 前缀过滤的用户目录，全盘用户返回空串

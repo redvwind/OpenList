@@ -234,6 +234,7 @@ func (l *embyLibrary) resolveItem(id string) (*embyItem, bool) {
 				LocationType: "FileSystem",
 			}
 			setEmbyItemImageTags(e, &l.music[i])
+			setEmbyParentPrimaryImage(e, libraryCoverTag(embyLibMusic))
 			return e, true
 		}
 	case strings.HasPrefix(id, "lib-") || id == "root":
@@ -581,6 +582,7 @@ func embyArtists(c *gin.Context, user *model.User, albumOnly bool) {
 			LocationType: "FileSystem",
 		}
 		setEmbyItemImageTags(e, it)
+		setEmbyParentPrimaryImage(e, libraryCoverTag(embyLibMusic))
 		items = append(items, e)
 	}
 	start, limit := embyPaging(c)
@@ -597,7 +599,7 @@ func embySearchHints(c *gin.Context, user *model.User) {
 		if term != "" && !strings.Contains(strings.ToLower(it.Name), term) {
 			continue
 		}
-		hints = append(hints, gin.H{
+		hint := gin.H{
 			"ItemId":         it.Id,
 			"Id":             it.Id,
 			"Name":           it.Name,
@@ -606,7 +608,17 @@ func embySearchHints(c *gin.Context, user *model.User) {
 			"RunTimeTicks":   it.RunTimeTicks,
 			"ProductionYear": it.ProductionYear,
 			"ImageTags":      it.ImageTags,
-		})
+		}
+		for field, value := range map[string]string{
+			"SeriesId": it.SeriesId, "SeriesPrimaryImageTag": it.SeriesPrimaryImageTag,
+			"ParentId": it.ParentId, "ParentPrimaryImageItemId": it.ParentPrimaryImageItemId,
+			"ParentPrimaryImageTag": it.ParentPrimaryImageTag,
+		} {
+			if value != "" {
+				hint[field] = value
+			}
+		}
+		hints = append(hints, hint)
 		if len(hints) >= 50 {
 			break
 		}

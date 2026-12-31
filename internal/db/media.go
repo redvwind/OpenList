@@ -956,6 +956,18 @@ func ListAllMediaItems(mediaType model.MediaType) ([]model.MediaItem, error) {
 	return items, err
 }
 
+// ListEmbyViewCountItems projects only the fields used for access checks,
+// library classification and title grouping.
+func ListEmbyViewCountItems(types []model.MediaType) ([]model.MediaItem, error) {
+	var items []model.MediaItem
+	if len(types) == 0 {
+		return items, nil
+	}
+	err := db.Select("id, media_type, scan_path_id, folder_path, file_name, album_name, album_artist, authors, scraped_name, is_folder, video_type, genre, external_id").
+		Where("media_type IN ?", types).Where("hidden = ? OR hidden IS NULL", false).Find(&items).Error
+	return items, err
+}
+
 // ListMediaItemsByScanPath 列出指定扫描路径下的所有条目（不分页，用于导出）
 func ListMediaItemsByScanPath(scanPathID uint) ([]model.MediaItem, error) {
 	var items []model.MediaItem
