@@ -1,5 +1,9 @@
 # 更新记录
 
+## [v4.3.5](https://github.com/redvwind/OpenList/releases/tag/v4.3.5)（自动发布）
+
+- fix(emby): populate series/parent image tags, normalize artwork tags, fast Views counts (638cf2d4)
+
 ## [v4.3.4](https://github.com/redvwind/OpenList/releases/tag/v4.3.4)（自动发布）
 
 - ci: auto-release patch version on merge to main (05b88e30)
