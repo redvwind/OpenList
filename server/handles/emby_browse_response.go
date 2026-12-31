@@ -35,6 +35,20 @@ func (l *embyLibrary) setEmbyItemMetadata(e *embyItem, item *model.MediaItem, me
 	}
 }
 
+func setEmbyParentPrimaryImage(e *embyItem, tag string) {
+	if e.ParentId != "" && tag != "" {
+		e.ParentPrimaryImageItemId = e.ParentId
+		e.ParentPrimaryImageTag = tag
+	}
+}
+
+func (l *embyLibrary) videoLibraryPrimaryTag(id string) string {
+	if def, ok := l.videoLibraryByID(id); ok {
+		return videoLibraryCoverTag(def)
+	}
+	return ""
+}
+
 func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 	year := 0
 	if len(it.ReleaseDate) >= 4 {
@@ -78,6 +92,7 @@ func (l *embyLibrary) movieItem(it *model.MediaItem) *embyItem {
 		}
 	}
 	setEmbyItemImageTags(e, it)
+	setEmbyParentPrimaryImage(e, l.videoLibraryPrimaryTag(l.libraryOf(it)))
 	l.setEmbyItemMetadata(e, it, file.mediaInfo, file.path(it), extraNames...)
 	if it.ExternalID != "" {
 		e.ProviderIds["Tmdb"] = it.ExternalID
@@ -115,6 +130,7 @@ func (l *embyLibrary) seriesItem(s *embySeries) *embyItem {
 		UserData:       &embyUserData{},
 	}
 	setEmbyItemImageTags(e, &s.Items[0])
+	setEmbyParentPrimaryImage(e, l.videoLibraryPrimaryTag(lib))
 	first := &s.Items[0]
 	mediaInfo := first.MediaInfo
 	rawPath := MediaItemFilePath(first)
@@ -214,6 +230,8 @@ func (l *embyLibrary) seasonItem(s *embySeries, season int) *embyItem {
 	}
 	if len(s.Items) > 0 {
 		setEmbyItemImageTags(e, &s.Items[0])
+		e.SeriesPrimaryImageTag = e.ImageTags["Primary"]
+		setEmbyParentPrimaryImage(e, e.SeriesPrimaryImageTag)
 		if tag := embyBackdropTag(&s.Items[0]); tag != "" {
 			e.ParentBackdropItemId = e.SeriesId
 			e.ParentBackdropImageTags = []string{tag}
@@ -265,6 +283,11 @@ func (l *embyLibrary) episodeItem(ep *embyEpisode) *embyItem {
 		}
 	}
 	setEmbyItemImageTags(e, ep.Item)
+	if s := l.seriesByKey(ep.SeriesKey); s != nil && len(s.Items) > 0 {
+		// Series and season image routes use the same representative row.
+		e.SeriesPrimaryImageTag = embyImageTag(&s.Items[0])
+		setEmbyParentPrimaryImage(e, e.SeriesPrimaryImageTag)
+	}
 	l.setEmbyItemMetadata(e, ep.Item, episodeMediaInfo(ep.Item, &ep.Episode), rawPath, ep.Episode.FileName)
 	if tag := embyBackdropTag(ep.Item); tag != "" {
 		e.ParentBackdropItemId = e.SeriesId
@@ -292,6 +315,7 @@ func (l *embyLibrary) albumItem(al *embyAlbum) *embyItem {
 		UserData:       &embyUserData{},
 	}
 	setEmbyItemImageTags(e, &al.Items[0])
+	setEmbyParentPrimaryImage(e, libraryCoverTag(embyLibMusic))
 	return e
 }
 
@@ -334,6 +358,10 @@ func (l *embyLibrary) songItem(it *model.MediaItem) *embyItem {
 		LocationType:    "FileSystem",
 	}
 	setEmbyItemImageTags(e, it)
+	if al := l.albumByKey(albumKey); al != nil && len(al.Items) > 0 {
+		e.AlbumPrimaryImageTag = embyImageTag(&al.Items[0])
+		setEmbyParentPrimaryImage(e, e.AlbumPrimaryImageTag)
+	}
 	return e
 }
 
@@ -356,32 +384,34 @@ func (l *embyLibrary) songByID(id string) (*model.MediaItem, bool) {
 // ==================== 视图 / 列表 ====================
 
 func (l *embyLibrary) viewItems() []*embyItem {
-	movieCounts := map[string]int{}
-	seriesCounts := map[string]int{}
+	counts := map[string]int{}
 	for _, g := range l.movieGroups() {
 		if g.Representative == nil {
 			continue
 		}
-		movieCounts[l.libraryOf(g.Representative)]++
+		counts[l.libraryOf(g.Representative)]++
 	}
 	for _, s := range l.seriesList() {
 		lib := s.Library
 		if lib == "" {
 			lib = embyLibTV
 		}
-		seriesCounts[lib]++
+		counts[lib]++
 	}
-	albumCount := len(l.albums())
+	counts[embyLibMusic] = len(l.albums())
+	return l.buildViewItems(counts, MediaTypeEnabled(model.MediaTypeVideo), MediaTypeEnabled(model.MediaTypeMusic))
+}
 
-	var out []*embyItem
-	if MediaTypeEnabled(model.MediaTypeVideo) {
+func (l *embyLibrary) buildViewItems(counts map[string]int, video, music bool) []*embyItem {
+	out := []*embyItem{}
+	if video {
 		defs := append([]embyVideoLibraryDef(nil), l.resolvedVideoLibraryDefs()...)
 		sortVideoLibraryDefs(defs)
 		for _, def := range defs {
 			if !l.isVideoLibraryVisible(def.ID) {
 				continue
 			}
-			count := movieCounts[def.ID] + seriesCounts[def.ID]
+			count := counts[def.ID]
 			view := &embyItem{
 				Name: def.Name, SortName: def.Name, ServerId: embyServerID(),
 				Id: l.guid(def.ID), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
@@ -396,7 +426,8 @@ func (l *embyLibrary) viewItems() []*embyItem {
 			out = append(out, view)
 		}
 	}
-	if MediaTypeEnabled(model.MediaTypeMusic) && l.isMusicLibraryVisible() {
+	if music && l.isMusicLibraryVisible() {
+		albumCount := counts[embyLibMusic]
 		view := &embyItem{
 			Name: "Music", SortName: "Music", ServerId: embyServerID(),
 			Id: l.guid(embyLibMusic), ParentId: l.guid("root"), Type: "CollectionFolder", IsFolder: true,
@@ -411,9 +442,15 @@ func (l *embyLibrary) viewItems() []*embyItem {
 }
 
 func embyViews(c *gin.Context, user *model.User) {
-	lib := loadEmbyLibrary(user)
-	items := lib.viewItems()
-	c.JSON(200, embyQueryResult{Items: items, TotalRecordCount: len(items)})
+	c.JSON(200, embyViewResult(user))
+}
+
+func embyViewResult(user *model.User) embyQueryResult {
+	items, err := loadEmbyViewItems(user)
+	if err != nil {
+		items = loadEmbyLibrary(user).viewItems()
+	}
+	return embyQueryResult{Items: items, TotalRecordCount: len(items)}
 }
 
 // embyHomeSections 返回服务端首页分区配置（Emby 4.10+ 客户端直接使用）。
@@ -458,11 +495,11 @@ func embyHomeSections() []gin.H {
 
 // embySectionItems 返回首页某个分区的条目
 func embySectionItems(user *model.User, sectionID string) gin.H {
-	lib := loadEmbyLibrary(user)
 	if sectionID == "userviews" {
-		items := lib.viewItems()
-		return gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}
+		result := embyViewResult(user)
+		return gin.H{"Items": result.Items, "TotalRecordCount": result.TotalRecordCount, "StartIndex": 0}
 	}
+	lib := loadEmbyLibrary(user)
 	if lib.isVideoLibraryID(lib.origID(sectionID)) {
 		items := lib.childrenOf(sectionID)
 		return gin.H{"Items": items, "TotalRecordCount": len(items), "StartIndex": 0}

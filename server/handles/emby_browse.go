@@ -459,19 +459,10 @@ func loadEmbyLibrary(user *model.User) *embyLibrary {
 	return loadEmbyLibraryCached(user)
 }
 
-func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
-	l := &embyLibrary{
-		user:                  user,
-		visibleVideoLibraries: map[string]bool{},
-		scanPathLibraries:     map[uint]string{},
-		scanPathExplicit:      map[uint]bool{},
-		itemLibraries:         map[uint]string{},
-		userData:              map[[2]uint]*model.MediaUserData{},
-		ids:                   map[string]string{},
-	}
+func (l *embyLibrary) loadVideoLibraryDefinitions() (map[string]bool, error) {
 	paths, err := db.ListMediaScanPaths(model.MediaTypeVideo)
 	if err != nil {
-		return l, err
+		return nil, err
 	}
 	defs, pathLibraries, pathExplicit := resolveVideoLibraryDefinitions(paths)
 	// Preserve library IDs and classification while selecting artwork from
@@ -480,7 +471,7 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 	for _, sp := range paths {
 		id := pathLibraries[sp.ID]
 		if cover := strings.TrimSpace(sp.LibraryCover); id != "" && cover != "" &&
-			visibleCovers[id] == "" && CanUserAccessPath(user, sp.Path) {
+			visibleCovers[id] == "" && CanUserAccessPath(l.user, sp.Path) {
 			visibleCovers[id] = cover
 		}
 	}
@@ -504,10 +495,43 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 			if libID == "" || !defIDs[libID] {
 				continue
 			}
-			if CanUserAccessPath(user, paths[i].Path) {
+			if CanUserAccessPath(l.user, paths[i].Path) {
 				l.visibleVideoLibraries[libID] = true
 			}
 		}
+	}
+	return defIDs, nil
+}
+
+func (l *embyLibrary) loadMusicLibraryVisibility() error {
+	if !l.isMusicLibraryVisible() {
+		musicPaths, err := db.ListMediaScanPaths(model.MediaTypeMusic)
+		if err != nil {
+			return err
+		}
+		for _, path := range musicPaths {
+			if CanUserAccessPath(l.user, path.Path) {
+				l.visibleMusicLibrary = true
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
+	l := &embyLibrary{
+		user:                  user,
+		visibleVideoLibraries: map[string]bool{},
+		scanPathLibraries:     map[uint]string{},
+		scanPathExplicit:      map[uint]bool{},
+		itemLibraries:         map[uint]string{},
+		userData:              map[[2]uint]*model.MediaUserData{},
+		ids:                   map[string]string{},
+	}
+	defIDs, err := l.loadVideoLibraryDefinitions()
+	if err != nil {
+		return l, err
 	}
 	enabled, err := enabledMediaTypes()
 	if err != nil {
@@ -532,16 +556,9 @@ func buildEmbyLibrary(user *model.User) (*embyLibrary, error) {
 			}
 		}
 	}
-	if enabled[model.MediaTypeMusic] && len(l.music) == 0 && userPathPrefix(user) != "" {
-		musicPaths, err := db.ListMediaScanPaths(model.MediaTypeMusic)
-		if err != nil {
+	if enabled[model.MediaTypeMusic] {
+		if err := l.loadMusicLibraryVisibility(); err != nil {
 			return l, err
-		}
-		for _, path := range musicPaths {
-			if CanUserAccessPath(user, path.Path) {
-				l.visibleMusicLibrary = true
-				break
-			}
 		}
 	}
 	for i := range l.videos {

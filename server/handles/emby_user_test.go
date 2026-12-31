@@ -50,7 +50,7 @@ func TestEmbyUserDtoHasPolicyAndConfiguration(t *testing.T) {
 	}
 }
 
-func setupEmbySecurityTest(t *testing.T) (*model.User, *model.User) {
+func setupEmbySecurityTest(t testing.TB) (*model.User, *model.User) {
 	t.Helper()
 	database, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
